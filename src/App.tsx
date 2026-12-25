@@ -34,7 +34,30 @@ import {
   HelpCircle, Shield, LogOut, PenTool, Stamp, ChevronRight, ChevronDown, Menu, CheckCircle2
 } from 'lucide-react';
 
+const CLEAN_BLANK_VERSION_KEY = 'y_clean_blank_v1';
+
+function ensureCleanBlankState() {
+  try {
+    if (localStorage.getItem(CLEAN_BLANK_VERSION_KEY) !== 'true') {
+      localStorage.removeItem('y_branches');
+      localStorage.removeItem('y_members');
+      localStorage.removeItem('y_fees');
+      localStorage.removeItem('y_transfers');
+      localStorage.removeItem('y_evaluations');
+      localStorage.removeItem('y_users');
+      localStorage.removeItem('y_current_user_id');
+      localStorage.removeItem('y_is_logged_in');
+      localStorage.setItem(CLEAN_BLANK_VERSION_KEY, 'true');
+    }
+  } catch {
+    // Ignore storage access errors in restricted browser contexts
+  }
+}
+
 export default function App() {
+  // Wipe legacy sample data from localStorage once so the app starts blank
+  ensureCleanBlankState();
+
   // Navigation tab
   const [activeTab, setActiveTab] = useState<string>('dashboard');
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
