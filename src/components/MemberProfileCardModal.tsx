@@ -1,7 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
-import html2canvas from 'html2canvas';
 import { jsPDF } from 'jspdf';
+import huyHieuDoanImg from '../assets/images/huy_hieu_doan.png';
+import {
+  renderHtmlToCanvas,
+  resolveImageToDataUrl,
+  saveJsPdfDocument,
+  triggerBlobDownload,
+} from '../utils/pdfExport';
 import {
   ChiDoan,
   DanhGiaXepLoai,
@@ -346,7 +352,11 @@ export default function MemberProfileCardModal({
    * so html2canvas produces a razor-sharp export with zero Tailwind oklch issues.
    */
   const renderCardToCanvas = async (): Promise<HTMLCanvasElement> => {
-    const logoUrl = `${window.location.origin}/assets/aistudio/Huy_Hi_u__o_n_6acb5527.png`;
+    const [logoDataUrl, photoDataUrl, stampDataUrl] = await Promise.all([
+      resolveImageToDataUrl(huyHieuDoanImg),
+      resolveImageToDataUrl(member.photoUrl),
+      resolveImageToDataUrl(adminStampImage),
+    ]);
     const html = `<!DOCTYPE html>
 <html lang="vi">
 <head>
@@ -529,14 +539,14 @@ export default function MemberProfileCardModal({
     <div class="drum">${TRONG_DONG_SVG}</div>
     <div class="corner-accent"></div>
 
-    <img class="logo" src="${logoUrl}" alt="Huy hiệu Đoàn" crossorigin="anonymous" />
+    ${logoDataUrl ? `<img class="logo" src="${logoDataUrl}" alt="Huy hiệu Đoàn" />` : ''}
     <div class="header-text">ĐOÀN TNCS HỒ CHÍ MINH</div>
     <div class="card-title">THẺ ĐOÀN VIÊN</div>
 
     <div class="photo-box">
       ${
-        member.photoUrl
-          ? `<img src="${member.photoUrl}" alt="${escapeHtml(member.fullName)}" />`
+        photoDataUrl
+          ? `<img src="${photoDataUrl}" alt="${escapeHtml(member.fullName)}" />`
           : `<span>ẢNH<br/>3×4</span>`
       }
     </div>
@@ -552,8 +562,8 @@ export default function MemberProfileCardModal({
 
     <div class="stamp-wrap">
       ${
-        adminStampImage
-          ? `<img src="${adminStampImage}" alt="Dấu Đoàn xã" />`
+        stampDataUrl
+          ? `<img src="${stampDataUrl}" alt="Dấu Đoàn xã" />`
           : `<div class="stamp-placeholder">DẤU ĐOÀN XÃ<br/>(Admin)</div>`
       }
     </div>
@@ -561,65 +571,38 @@ export default function MemberProfileCardModal({
 </body>
 </html>`;
 
-    const iframe = document.createElement('iframe');
-    iframe.style.position = 'fixed';
-    iframe.style.left = '-10000px';
-    iframe.style.top = '0';
-    iframe.style.width = '720px';
-    iframe.style.height = '480px';
-    iframe.style.border = '0';
-    iframe.style.opacity = '0';
-    iframe.style.pointerEvents = 'none';
-    document.body.appendChild(iframe);
-
-    try {
-      const doc = iframe.contentDocument || iframe.contentWindow?.document;
-      if (!doc) throw new Error('Không thể khởi tạo vùng xuất thẻ.');
-      doc.open();
-      doc.write(html);
-      doc.close();
-
-      const imgs = Array.from(doc.images);
-      await Promise.all(
-        imgs.map((img) =>
-          img.complete
-            ? Promise.resolve()
-            : new Promise<void>((resolve) => {
-                img.onload = () => resolve();
-                img.onerror = () => resolve();
-              })
-        )
-      );
-      await new Promise((resolve) => setTimeout(resolve, 120));
-
-      const cardEl = doc.querySelector('.card') as HTMLElement;
-      return await html2canvas(cardEl, {
-        scale: 3,
-        useCORS: true,
-        backgroundColor: '#ffffff',
-        logging: false,
-        width: 684,
-        height: 432,
-      });
-    } finally {
-      if (iframe.parentNode) {
-        iframe.parentNode.removeChild(iframe);
-      }
-    }
+    return await renderHtmlToCanvas({
+      html,
+      selector: '.card',
+      width: 684,
+      minHeight: 432,
+      fixedHeight: 432,
+      scale: 3,
+    });
   };
 
   const handleDownloadPng = async () => {
     setIsExporting('png');
+    setPhotoError('');
     try {
       const canvas = await renderCardToCanvas();
-      const url = canvas.toDataURL('image/png');
-      const link = document.createElement('a');
       const safeName = sanitizeFilePart(member.fullName) || member.id;
-      link.href = url;
-      link.download = `The_doan_vien_${safeName}.png`;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
+      const blob = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob((b) => resolve(b), 'image/png')
+      );
+      if (blob) {
+        triggerBlobDownload(blob, `The_doan_vien_${safeName}.png`);
+      } else {
+        const url = canvas.toDataURL('image/png');
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `The_doan_vien_${safeName}.png`;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+      }
+    } catch {
+      setPhotoError('Không thể xuất ảnh thẻ lúc này. Vui lòng thử lại.');
     } finally {
       setIsExporting(null);
     }
@@ -627,10 +610,10 @@ export default function MemberProfileCardModal({
 
   const handleDownloadPdf = async () => {
     setIsExporting('pdf');
+    setPhotoError('');
     try {
       const canvas = await renderCardToCanvas();
       const imgData = canvas.toDataURL('image/png');
-      // Export centered nicely on printable A4 portrait page at standard ID card size (85.6 × 54 mm) * 1.4 or exact card landscape
       const pdf = new jsPDF({
         orientation: 'landscape',
         unit: 'mm',
@@ -639,7 +622,9 @@ export default function MemberProfileCardModal({
       });
       pdf.addImage(imgData, 'PNG', 0, 0, 85.6, 54, undefined, 'FAST');
       const safeName = sanitizeFilePart(member.fullName) || member.id;
-      pdf.save(`The_doan_vien_${safeName}.pdf`);
+      saveJsPdfDocument(pdf, `The_doan_vien_${safeName}.pdf`);
+    } catch {
+      setPhotoError('Không thể xuất thẻ PDF lúc này. Vui lòng thử lại.');
     } finally {
       setIsExporting(null);
     }
@@ -715,7 +700,7 @@ export default function MemberProfileCardModal({
 
               {/* Top-left Official Huy hiệu Đoàn */}
               <img
-                src="/assets/aistudio/Huy_Hi_u__o_n_6acb5527.png"
+                src={huyHieuDoanImg}
                 alt="Huy hiệu Đoàn TNCS Hồ Chí Minh"
                 className="absolute left-[4%] top-[4.5%] w-[16.5%] aspect-square object-contain z-10 drop-shadow-xs"
               />

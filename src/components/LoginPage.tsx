@@ -10,6 +10,7 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import youthUnionLoginImg from '../assets/images/youth_union_login_1798207274833.jpg';
+import huyHieuDoanImg from '../assets/images/huy_hieu_doan.png';
 
 interface LoginPageProps {
   users: SystemUser[];
@@ -77,7 +78,7 @@ export default function LoginPage({
             <div className="relative z-10 space-y-6">
               <div className="flex items-center gap-4">
                 <img
-                  src="/assets/aistudio/Huy_Hi_u__o_n_6acb5527.png"
+                  src={huyHieuDoanImg}
                   alt="Huy hiệu Đoàn TNCS Hồ Chí Minh"
                   referrerPolicy="no-referrer"
                   className="w-16 h-16 sm:w-20 sm:h-20 rounded-full object-contain bg-white p-1.5 ring-4 ring-emerald-400/40 shadow-xl flex-shrink-0"

@@ -5,6 +5,7 @@ import { getBranchScope } from '../utils/permissions';
 import { getMemberDisplayCode } from '../utils/qrMemberParser';
 import { BASE_WORKING_YEAR, filterMembersForYear } from '../utils/yearFilter';
 import YouthBlocks3D from './YouthBlocks3D';
+import huyHieuDoanImg from '../assets/images/huy_hieu_doan.png';
 
 interface DashboardProps {
   members: DoanVien[];
@@ -127,7 +128,7 @@ export default function Dashboard({
         </div>
         <div className="relative z-10 flex flex-col sm:flex-row sm:items-center gap-5">
           <img
-            src="/assets/aistudio/Huy_Hi_u__o_n_6acb5527.png"
+            src={huyHieuDoanImg}
             alt="Huy hiệu Đoàn TNCS Hồ Chí Minh"
             referrerPolicy="no-referrer"
             className="w-18 h-18 md:w-22 md:h-22 rounded-full object-contain bg-white p-1.5 ring-4 ring-white/25 shadow-xl flex-shrink-0"

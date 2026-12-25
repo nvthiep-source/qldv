@@ -58,6 +58,7 @@ export default function EvaluationManager({
 
   const [selectedYear, setSelectedYear] = useState<number>(2026);
   const [selectedBranch, setSelectedBranch] = useState<string>(() => lockedBranchId || 'ALL');
+  const [downloadError, setDownloadError] = useState<string>('');
 
   useEffect(() => {
     if (!isAdmin && lockedBranchId && selectedBranch !== lockedBranchId) {
@@ -153,8 +154,11 @@ export default function EvaluationManager({
       branches
     );
     setDownloadingMemberId(member.id);
+    setDownloadError('');
     try {
       await downloadReviewSlipPdf(member, slipData);
+    } catch {
+      setDownloadError('Không thể tải phiếu nhận xét PDF lúc này. Vui lòng thử lại.');
     } finally {
       setDownloadingMemberId(null);
     }
@@ -172,6 +176,19 @@ export default function EvaluationManager({
           Lưu ý: Phiếu nhận xét (Mẫu 3 – Quy định 77) chỉ áp dụng cho <strong>Chi đoàn khối THPT</strong> và <strong>Chi đoàn thôn</strong>.
         </p>
       </div>
+
+      {downloadError && (
+        <div className="px-4 py-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-center justify-between gap-2">
+          <span>{downloadError}</span>
+          <button
+            type="button"
+            onClick={() => setDownloadError('')}
+            className="text-rose-500 hover:text-rose-700 font-bold cursor-pointer"
+          >
+            Đóng
+          </button>
+        </div>
+      )}
 
       {/* Year & Branch selections */}
       <div className="bg-white rounded-2xl p-4 shadow-xs border border-gray-100 flex flex-col md:flex-row gap-4">

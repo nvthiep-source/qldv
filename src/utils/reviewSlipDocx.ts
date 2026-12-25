@@ -11,8 +11,12 @@ import {
   UnderlineType,
   WidthType,
 } from 'docx';
-import html2canvas from 'html2canvas';
 import { jsPDF } from 'jspdf';
+import {
+  renderHtmlToCanvas,
+  resolveImageToDataUrl,
+  saveJsPdfDocument,
+} from './pdfExport';
 import {
   ChiDoan,
   DanhGiaXepLoai,
@@ -1305,85 +1309,57 @@ export async function downloadReviewSlipPdf(
   member: DoanVien,
   data: ReviewSlipData
 ): Promise<void> {
-  const html = buildReviewSlipHtml(member, data, true);
-  const iframe = document.createElement('iframe');
-  iframe.style.position = 'fixed';
-  iframe.style.left = '-10000px';
-  iframe.style.top = '0';
-  iframe.style.width = '794px';
-  iframe.style.height = '1123px';
-  iframe.style.border = '0';
-  iframe.style.opacity = '0';
-  iframe.style.pointerEvents = 'none';
-  iframe.setAttribute('aria-hidden', 'true');
-  document.body.appendChild(iframe);
+  // Pre-resolve overlay images to safe inline data URLs so html2canvas inside
+  // the isolated iframe never fails on relative URLs or CORS tainting.
+  const resolvedOverlays = await Promise.all(
+    (data.overlays || [])
+      .filter((o) => o && o.image)
+      .map(async (o) => {
+        const safeSrc = await resolveImageToDataUrl(o.image);
+        return safeSrc ? { ...o, image: safeSrc } : null;
+      })
+  );
 
-  try {
-    const doc = iframe.contentDocument || iframe.contentWindow?.document;
-    if (!doc) return;
+  const safeData: ReviewSlipData = {
+    ...data,
+    overlays: resolvedOverlays.filter((o): o is NonNullable<typeof o> => Boolean(o)),
+  };
 
-    doc.open();
-    doc.write(html);
-    doc.close();
+  const html = buildReviewSlipHtml(member, safeData, true);
+  const canvas = await renderHtmlToCanvas({
+    html,
+    selector: '.slip-page',
+    width: 794,
+    minHeight: 1123,
+    scale: 2,
+  });
 
-    // Wait for embedded images (stamps/signatures) to finish decoding
-    const imgs = Array.from(doc.images);
-    await Promise.all(
-      imgs.map(
-        (img) =>
-          img.complete
-            ? Promise.resolve()
-            : new Promise<void>((resolve) => {
-                img.onload = () => resolve();
-                img.onerror = () => resolve();
-              })
-      )
-    );
+  const imgData = canvas.toDataURL('image/png');
+  const pdf = new jsPDF({
+    orientation: 'portrait',
+    unit: 'mm',
+    format: 'a4',
+    compress: true,
+  });
 
-    // Give browser layout a moment to settle
-    await new Promise((resolve) => setTimeout(resolve, 120));
+  const pageWidth = pdf.internal.pageSize.getWidth(); // 210mm
+  const pageHeight = pdf.internal.pageSize.getHeight(); // 297mm
+  const imgRatio = canvas.height / canvas.width;
 
-    const target = (doc.querySelector('.slip-page') || doc.body) as HTMLElement;
-    const canvas = await html2canvas(target, {
-      scale: 2,
-      useCORS: true,
-      backgroundColor: '#ffffff',
-      logging: false,
-      windowWidth: 794,
-      width: 794,
-    });
-
-    const imgData = canvas.toDataURL('image/png');
-    const pdf = new jsPDF({
-      orientation: 'portrait',
-      unit: 'mm',
-      format: 'a4',
-      compress: true,
-    });
-
-    const pageWidth = pdf.internal.pageSize.getWidth(); // 210mm
-    const pageHeight = pdf.internal.pageSize.getHeight(); // 297mm
-    const imgRatio = canvas.height / canvas.width;
-
-    let renderWidth = pageWidth;
-    let renderHeight = pageWidth * imgRatio;
-    if (renderHeight > pageHeight) {
-      const shrink = pageHeight / renderHeight;
-      renderHeight = pageHeight;
-      renderWidth = pageWidth * shrink;
-    }
-    const offsetX = (pageWidth - renderWidth) / 2;
-
-    pdf.addImage(imgData, 'PNG', offsetX, 0, renderWidth, renderHeight, undefined, 'FAST');
-
-    const safeName = sanitizeFileName(member.fullName) || member.id;
-    const safeYear = sanitizeFileName(data.schoolYear) || 'nam_hoc';
-    pdf.save(`Phieu_nhan_xet_${safeName}_${safeYear}.pdf`);
-  } finally {
-    if (iframe.parentNode) {
-      iframe.parentNode.removeChild(iframe);
-    }
+  let renderWidth = pageWidth;
+  let renderHeight = pageWidth * imgRatio;
+  if (renderHeight > pageHeight) {
+    const shrink = pageHeight / renderHeight;
+    renderHeight = pageHeight;
+    renderWidth = pageWidth * shrink;
   }
+  const offsetX = (pageWidth - renderWidth) / 2;
+
+  pdf.addImage(imgData, 'PNG', offsetX, 0, renderWidth, renderHeight, undefined, 'FAST');
+
+  const safeName = sanitizeFileName(member.fullName) || member.id;
+  const safeYear = sanitizeFileName(data.schoolYear) || 'nam_hoc';
+  saveJsPdfDocument(pdf, `Phieu_nhan_xet_${safeName}_${safeYear}.pdf`);
 }
 
 export function printReviewSlip(member: DoanVien, data: ReviewSlipData): void {

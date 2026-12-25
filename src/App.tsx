@@ -33,6 +33,7 @@ import {
   Users, UserCheck, UserCog, Home, Coins, ArrowLeftRight, Award, 
   HelpCircle, Shield, LogOut, PenTool, Stamp, ChevronRight, ChevronDown, Menu, CheckCircle2
 } from 'lucide-react';
+import huyHieuDoanImg from './assets/images/huy_hieu_doan.png';
 
 const CLEAN_BLANK_VERSION_KEY = 'y_clean_blank_v1';
 
@@ -559,7 +560,7 @@ export default function App() {
         {/* Brand Banner */}
         <div className="p-6 border-b border-slate-800 bg-slate-950/50 flex items-center gap-3">
           <img
-            src="/assets/aistudio/Huy_Hi_u__o_n_6acb5527.png"
+            src={huyHieuDoanImg}
             alt="Huy hiệu Đoàn TNCS Hồ Chí Minh"
             referrerPolicy="no-referrer"
             className="w-11 h-11 rounded-full object-contain bg-white p-1 ring-2 ring-emerald-400/50 shadow-md flex-shrink-0"
@@ -607,7 +608,7 @@ export default function App() {
         <header className="md:hidden bg-slate-900 text-slate-100 p-4 flex items-center justify-between shadow-md">
           <div className="flex items-center gap-2.5 min-w-0">
             <img
-              src="/assets/aistudio/Huy_Hi_u__o_n_6acb5527.png"
+              src={huyHieuDoanImg}
               alt="Huy hiệu Đoàn TNCS Hồ Chí Minh"
               referrerPolicy="no-referrer"
               className="w-9 h-9 rounded-full object-contain bg-white p-0.5 ring-2 ring-white/40 shadow-sm flex-shrink-0"
@@ -627,7 +628,7 @@ export default function App() {
           {/* Breadcrumb or Active category */}
           <div className="text-left flex items-center space-x-3.5 min-w-0">
             <img
-              src="/assets/aistudio/Huy_Hi_u__o_n_6acb5527.png"
+              src={huyHieuDoanImg}
               alt="Huy hiệu Đoàn TNCS Hồ Chí Minh"
               referrerPolicy="no-referrer"
               className="w-12 h-12 rounded-full object-contain bg-white p-1 ring-2 ring-emerald-100 shadow-sm flex-shrink-0"

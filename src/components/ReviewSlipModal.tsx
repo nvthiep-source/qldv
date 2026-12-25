@@ -541,9 +541,13 @@ export default function ReviewSlipModal({
 
   const handleDownloadPdf = async () => {
     setIsDownloading(true);
+    setActionNotice('');
     try {
       const latestData = persistCurrentData();
       await downloadReviewSlipPdf(member, latestData);
+      setActionNotice('Đã tải phiếu nhận xét PDF thành công.');
+    } catch {
+      setActionNotice('Không thể tải file PDF lúc này. Vui lòng thử lại hoặc kiểm tra trình duyệt.');
     } finally {
       setIsDownloading(false);
     }
