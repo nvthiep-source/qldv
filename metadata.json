@@ -1,0 +1,6 @@
+{
+  "name": "Quản lý Đoàn viên",
+  "description": "Hệ thống quản lý thông tin Đoàn viên, Chi đoàn, quản lý chuyển sinh hoạt, đóng đoàn phí, đánh giá xếp loại và thống kê báo cáo số liệu số hóa cho Chi đoàn cơ sở.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
