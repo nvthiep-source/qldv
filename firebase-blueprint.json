@@ -39,6 +39,7 @@
         "scope": { "type": "string", "enum": ["SCHOOL", "VILLAGE", ""] },
         "branchId": { "type": "string", "maxLength": 128 },
         "phone": { "type": "string", "maxLength": 40 },
+        "googleEmail": { "type": "string", "maxLength": 160 },
         "isActive": { "type": "boolean" },
         "passwordHash": { "type": "string", "maxLength": 128 },
         "passwordSalt": { "type": "string", "maxLength": 128 },

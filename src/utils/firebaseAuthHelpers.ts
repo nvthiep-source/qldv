@@ -22,9 +22,21 @@ export function deriveAuthPassword(rawPassword: string): string {
 }
 
 export function mapAuthErrorToVietnamese(code: string): string {
+  const currentHost =
+    typeof window !== 'undefined' && window.location?.hostname
+      ? window.location.hostname
+      : '';
   switch (code) {
     case 'auth/operation-not-allowed':
-      return 'Chưa bật đăng nhập "Email/Password" trong Firebase Console (Authentication → Sign-in method → Email/Password). Vui lòng bật tính năng này rồi thử lại.';
+      return 'Chưa bật đăng nhập "Email/Password" trên Firebase Console. Bạn hãy bấm "Đăng nhập bằng Google" phía trên để vào dùng ngay nhé.';
+    case 'auth/unauthorized-domain':
+      return currentHost
+        ? `Tên miền "${currentHost}" chưa được thêm vào Authorized domains trong Firebase Console (Authentication → Settings → Authorized domains).`
+        : 'Tên miền hiện tại chưa được cấp phép trong Firebase Console (Authentication → Settings → Authorized domains).';
+    case 'auth/popup-closed-by-user':
+      return 'Bạn đã đóng cửa sổ đăng nhập Google trước khi hoàn tất.';
+    case 'auth/popup-blocked':
+      return 'Trình duyệt đang chặn cửa sổ bật lên (pop-up). Vui lòng cho phép pop-up rồi bấm lại.';
     case 'auth/user-not-found':
     case 'auth/invalid-credential':
     case 'auth/wrong-password':
@@ -47,7 +59,10 @@ export function mapAuthErrorToVietnamese(code: string): string {
 export async function provisionOfficerAuthAccount(
   username: string,
   rawPassword: string
-): Promise<{ ok: true } | { ok: false; message: string; alreadyExists?: boolean }> {
+): Promise<
+  | { ok: true }
+  | { ok: false; message: string; alreadyExists?: boolean; code?: string }
+> {
   const email = usernameToAuthEmail(username);
   const password = deriveAuthPassword(rawPassword);
 
@@ -72,11 +87,13 @@ export async function provisionOfficerAuthAccount(
       return {
         ok: false,
         alreadyExists: true,
+        code,
         message: mapAuthErrorToVietnamese(code),
       };
     }
     return {
       ok: false,
+      code,
       message: mapAuthErrorToVietnamese(code),
     };
   } finally {

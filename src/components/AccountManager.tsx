@@ -142,6 +142,7 @@ export default function AccountManager({
   const [role, setRole] = useState<Role>('VILLAGE_OFFICER');
   const [branchId, setBranchId] = useState('');
   const [phone, setPhone] = useState('');
+  const [googleEmail, setGoogleEmail] = useState('');
   const [isActive, setIsActive] = useState(true);
 
   // Password state (never persisted in plaintext; hashed on submit)
@@ -255,6 +256,7 @@ export default function AccountManager({
       return (
         u.fullName.toLowerCase().includes(q) ||
         u.username.toLowerCase().includes(q) ||
+        (u.googleEmail || '').toLowerCase().includes(q) ||
         matchesPhoneSearch(u.phone || '', q) ||
         getRoleLabel(u.role).toLowerCase().includes(q) ||
         scopeDesc.includes(q)
@@ -305,6 +307,7 @@ export default function AccountManager({
     setUsername('bt_thon_');
     setIsUsernameManuallyEdited(false);
     setPhone('');
+    setGoogleEmail('');
     setIsActive(true);
     resetPasswordFields();
     setFormError('');
@@ -325,6 +328,7 @@ export default function AccountManager({
     setRole(user.role);
     setBranchId(user.branchId || '');
     setPhone(formatPhoneNumber(user.phone || ''));
+    setGoogleEmail(user.googleEmail || '');
     setIsActive(user.isActive !== false);
     resetPasswordFields();
     setFormError('');
@@ -502,6 +506,11 @@ export default function AccountManager({
 
     setIsSubmitting(true);
     try {
+      const cleanGoogleEmail = googleEmail.trim().toLowerCase();
+      if (cleanGoogleEmail && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(cleanGoogleEmail)) {
+        setFormError('Email Google chưa đúng định dạng (VD: ten@gmail.com).');
+        return;
+      }
       const effectiveRole: Role = editingUser?.id === 'u-1' ? 'ADMIN' : role;
       const effectiveUsername = editingUser?.id === 'u-1' ? 'admin' : cleanUsername;
       const effectiveIsActive = editingUser?.id === 'u-1' ? true : isActive;
@@ -512,6 +521,7 @@ export default function AccountManager({
         scope: getScopeForRole(effectiveRole),
         branchId: effectiveRole === 'ADMIN' ? undefined : branchId || undefined,
         phone: phone.trim() ? formatPhoneNumber(phone) : undefined,
+        googleEmail: cleanGoogleEmail || undefined,
         isActive: effectiveIsActive,
       };
 
@@ -569,14 +579,16 @@ export default function AccountManager({
           ? resolvedDefaultPassword
           : password;
 
-        const prov = await provisionOfficerAuthAccount(
-          effectiveUsername,
-          rawCreatePassword
-        );
-        const provAlreadyExists = 'alreadyExists' in prov && Boolean(prov.alreadyExists);
-        if ('message' in prov && !provAlreadyExists) {
-          setFormError(prov.message);
-          return;
+        if (!cleanGoogleEmail) {
+          const prov = await provisionOfficerAuthAccount(
+            effectiveUsername,
+            rawCreatePassword
+          );
+          const provAlreadyExists = 'alreadyExists' in prov && Boolean(prov.alreadyExists);
+          if ('message' in prov && !provAlreadyExists) {
+            setFormError(prov.message);
+            return;
+          }
         }
 
         const passwordMeta = await hashPassword(rawCreatePassword);
@@ -585,19 +597,12 @@ export default function AccountManager({
           ...passwordMeta,
         });
 
-        if (provAlreadyExists) {
-          showNotice(
-            'success',
-            `Đã lưu phân quyền cho "${trimmedName}" (tài khoản "${effectiveUsername}" đã tồn tại trên Firebase Auth nên giữ nguyên mật khẩu cũ).`
-          );
-        } else {
-          showNotice(
-            'success',
-            usingDefaultCreatePassword
-              ? `Đã tạo tài khoản "${trimmedName}" (${effectiveUsername}) với mật khẩu mặc định ${resolvedDefaultPassword}.`
-              : `Đã tạo tài khoản "${trimmedName}" (${getRoleLabel(effectiveRole)}).`
-          );
-        }
+        showNotice(
+          'success',
+          cleanGoogleEmail
+            ? `Đã cấp quyền cho "${trimmedName}". Cán bộ có thể bấm "Đăng nhập bằng Google" bằng email ${cleanGoogleEmail} ngay.`
+            : `Đã tạo tài khoản "${trimmedName}" (${getRoleLabel(effectiveRole)}).`
+        );
       }
 
       setIsModalOpen(false);
@@ -902,6 +907,11 @@ export default function AccountManager({
                         </div>
                         <div className="flex items-center gap-3 mt-0.5 text-[11px] text-slate-400 flex-wrap">
                           <span className="font-mono">@{user.username}</span>
+                          {user.googleEmail && (
+                            <span className="font-mono text-indigo-600 bg-indigo-50 px-1.5 py-0.5 rounded text-[10px] font-semibold">
+                              {user.googleEmail}
+                            </span>
+                          )}
                           {user.phone && (
                             <span className="inline-flex items-center gap-1 font-mono">
                               <Phone className="w-3 h-3" />
@@ -1348,6 +1358,25 @@ export default function AccountManager({
                     Đủ 10 số, tự định dạng <span className="font-mono">0xxx.xxx.xxx</span>
                   </p>
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1.5">
+                  Email Google (tùy chọn — để đăng nhập bằng Google ngay)
+                </label>
+                <input
+                  type="email"
+                  value={googleEmail}
+                  onChange={(e) => {
+                    setGoogleEmail(e.target.value);
+                    if (formError) setFormError('');
+                  }}
+                  placeholder="vd: canbo.trungkenh@gmail.com"
+                  className="w-full bg-slate-50 border border-slate-200 focus:border-indigo-500 focus:bg-white rounded-xl px-3.5 py-2.5 text-xs font-mono text-slate-800 outline-none"
+                />
+                <p className="text-[10px] text-slate-400 mt-1">
+                  Nhập Gmail của cán bộ để họ bấm &ldquo;Đăng nhập bằng Google&rdquo; là vào đúng chi đoàn ngay, không cần bật Email/Password.
+                </p>
               </div>
 
               {/* Password section for CREATE */}

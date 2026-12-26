@@ -315,6 +315,7 @@ function serializeUser(u: SystemUser): Record<string, unknown> {
   const optFields: Array<[keyof SystemUser, number]> = [
     ['branchId', 128],
     ['phone', 40],
+    ['googleEmail', 160],
     ['passwordHash', 128],
     ['passwordSalt', 128],
     ['passwordUpdatedAt', 64],
@@ -583,7 +584,8 @@ export async function syncSigningAsset(user: SystemUser): Promise<void> {
 
 export async function saveUserToCloud(
   user: SystemUser,
-  previousUsername?: string
+  previousUsername?: string,
+  previousGoogleEmail?: string
 ): Promise<void> {
   const id = sanitizeId(user.id);
   try {
@@ -614,6 +616,31 @@ export async function saveUserToCloud(
       }
     }
 
+    const prevGoogle = previousGoogleEmail ? normalizeEmail(previousGoogleEmail) : '';
+    const nextGoogle = user.googleEmail ? normalizeEmail(user.googleEmail) : '';
+
+    if (prevGoogle && prevGoogle !== nextGoogle && isValidEmail(prevGoogle)) {
+      const prevGKey = emailToKey(prevGoogle);
+      if (isValidFirestoreId(prevGKey)) {
+        await deleteDoc(doc(db, 'accessGrants', prevGKey));
+      }
+    }
+
+    if (nextGoogle && isValidEmail(nextGoogle) && user.role !== 'ADMIN') {
+      const nextGKey = emailToKey(nextGoogle);
+      if (isValidFirestoreId(nextGKey)) {
+        await setDoc(doc(db, 'accessGrants', nextGKey), {
+          email: nextGoogle,
+          userId: id,
+          role: user.role,
+          scope: user.scope === 'SCHOOL' || user.scope === 'VILLAGE' ? user.scope : '',
+          branchId: clampStr(user.branchId, 128),
+          isActive: user.isActive !== false,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+
     await syncSigningAsset({ ...user, id });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `users/${id}`);
@@ -629,6 +656,12 @@ export async function deleteUserFromCloud(user: SystemUser): Promise<void> {
       const key = emailToKey(authEmail);
       if (isValidFirestoreId(key)) {
         await deleteDoc(doc(db, 'accessGrants', key));
+      }
+    }
+    if (user.googleEmail && isValidEmail(user.googleEmail)) {
+      const gKey = emailToKey(user.googleEmail);
+      if (isValidFirestoreId(gKey)) {
+        await deleteDoc(doc(db, 'accessGrants', gKey));
       }
     }
     await deleteDoc(doc(db, 'signingAssets', sanitizeId(`sig-${id}`)));

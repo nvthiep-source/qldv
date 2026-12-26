@@ -813,7 +813,7 @@ export default function App() {
         : updatedUser;
 
     setUsers((prev) => prev.map((u) => (u.id === safeUser.id ? safeUser : u)));
-    runCloudTask(saveUserToCloud(safeUser, prevUser?.username));
+    runCloudTask(saveUserToCloud(safeUser, prevUser?.username, prevUser?.googleEmail));
 
     if (
       safeUser.id === currentUser.id &&
