@@ -1,62 +1,19 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { onAuthStateChanged, signOut, User as FirebaseUser } from 'firebase/auth';
-import {
-  collection,
-  doc,
-  getDoc,
-  limit,
-  onSnapshot,
-  query,
-  where,
-} from 'firebase/firestore';
-import {
-  auth,
-  db,
-  handleFirestoreError,
-  OperationType,
-} from './firebase';
-import {
-  ChiDoan,
-  DoanVien,
-  DoanPhi,
-  ChuyenSinhHoat,
-  DanhGiaXepLoai,
-  SystemUser,
-  RatingType,
-  TransferStatus,
-} from './types';
-import { INITIAL_USERS } from './data/initialData';
+import React, { useState, useEffect, useRef } from 'react';
+import { ChiDoan, DoanVien, DoanPhi, ChuyenSinhHoat, DanhGiaXepLoai, SystemUser, RatingType, TransferStatus, FeeStatus } from './types';
+import { 
+  INITIAL_BRANCHES, 
+  INITIAL_MEMBERS, 
+  INITIAL_FEES, 
+  INITIAL_TRANSFERS, 
+  INITIAL_EVALUATIONS, 
+  INITIAL_USERS 
+} from './data/initialData';
 import {
   canAccessBranch,
   getRoleLabel,
   getUserScopeDescription,
   NON_ADMIN_ALLOWED_TABS,
 } from './utils/permissions';
-import {
-  AppBackupData,
-  REVIEW_SLIP_DEFAULTS_KEY,
-  safeWriteJson,
-} from './utils/dataBackup';
-import {
-  CloudAuthProfile,
-  deleteBranchFromCloud,
-  deleteMemberFromCloud,
-  deleteMembersBatchFromCloud,
-  deleteTransferFromCloud,
-  deleteUserFromCloud,
-  resolveCloudAuthProfile,
-  restoreBackupToCloud,
-  saveBranchToCloud,
-  saveEvaluationToCloud,
-  saveFeeToCloud,
-  saveFeesBatchToCloud,
-  saveMemberToCloud,
-  saveReviewSlipDefaultsToCloud,
-  saveTransferToCloud,
-  saveUserToCloud,
-  SigningAssetDoc,
-  syncSigningAsset,
-} from './utils/firestoreSync';
 
 // Import components
 import Dashboard from './components/Dashboard';
@@ -70,338 +27,145 @@ import AccountManager from './components/AccountManager';
 import LoginPage from './components/LoginPage';
 import SignatureModal from './components/SignatureModal';
 import StampModal from './components/StampModal';
-import DataBackupModal from './components/DataBackupModal';
 import HelpManual from './components/HelpManual';
 
-import {
-  Users,
-  UserCheck,
-  UserCog,
-  Home,
-  Coins,
-  ArrowLeftRight,
-  Award,
-  HelpCircle,
-  Shield,
-  LogOut,
-  PenTool,
-  Stamp,
-  Database,
-  ChevronRight,
-  ChevronDown,
-  Menu,
-  CheckCircle2,
-  AlertTriangle,
+import { 
+  Users, UserCheck, UserCog, Home, Coins, ArrowLeftRight, Award, 
+  HelpCircle, Shield, LogOut, PenTool, Stamp, ChevronRight, ChevronDown, Menu, CheckCircle2
 } from 'lucide-react';
 import huyHieuDoanImg from './assets/images/huy_hieu_doan.png';
 
+const CLEAN_BLANK_VERSION_KEY = 'y_clean_blank_v1';
+
+function ensureCleanBlankState() {
+  try {
+    if (localStorage.getItem(CLEAN_BLANK_VERSION_KEY) !== 'true') {
+      localStorage.removeItem('y_branches');
+      localStorage.removeItem('y_members');
+      localStorage.removeItem('y_fees');
+      localStorage.removeItem('y_transfers');
+      localStorage.removeItem('y_evaluations');
+      localStorage.removeItem('y_users');
+      localStorage.removeItem('y_current_user_id');
+      localStorage.removeItem('y_is_logged_in');
+      localStorage.setItem(CLEAN_BLANK_VERSION_KEY, 'true');
+    }
+  } catch {
+    // Ignore storage access errors in restricted browser contexts
+  }
+}
+
 export default function App() {
-  // Navigation & UI state
+  // Wipe legacy sample data from localStorage once so the app starts blank
+  ensureCleanBlankState();
+
+  // Navigation tab
   const [activeTab, setActiveTab] = useState<string>('dashboard');
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isSignatureModalOpen, setIsSignatureModalOpen] = useState(false);
   const [isStampModalOpen, setIsStampModalOpen] = useState(false);
-  const [isBackupModalOpen, setIsBackupModalOpen] = useState(false);
   const [isAccountMenuOpen, setIsAccountMenuOpen] = useState(false);
-  const [syncError, setSyncError] = useState<string | null>(null);
   const accountMenuRef = useRef<HTMLDivElement>(null);
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
+    return localStorage.getItem('y_is_logged_in') === 'true';
+  });
 
-  // Firebase Auth state
-  const [authReady, setAuthReady] = useState(false);
-  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
-  const [cloudProfile, setCloudProfile] = useState<CloudAuthProfile | null>(null);
-  const [authError, setAuthError] = useState<string | null>(null);
-  const [isCheckingAccess, setIsCheckingAccess] = useState(false);
-
-  // Cloud-synced datasets (single source of truth = Firestore)
-  const [users, setUsers] = useState<SystemUser[]>(INITIAL_USERS);
-  const [signingAssets, setSigningAssets] = useState<SigningAssetDoc[]>([]);
-  const [branches, setBranches] = useState<ChiDoan[]>([]);
-  const [members, setMembers] = useState<DoanVien[]>([]);
-  const [fees, setFees] = useState<DoanPhi[]>([]);
-  const [transfers, setTransfers] = useState<ChuyenSinhHoat[]>([]);
-  const [evaluations, setEvaluations] = useState<DanhGiaXepLoai[]>([]);
-  const [currentUserId, setCurrentUserId] = useState<string>(INITIAL_USERS[0].id);
-
-  // Subscribe to Firebase Auth changes
-  useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
-      setFirebaseUser(fbUser);
-      setAuthError(null);
-
-      if (!fbUser) {
-        setCloudProfile(null);
-        setBranches([]);
-        setMembers([]);
-        setFees([]);
-        setTransfers([]);
-        setEvaluations([]);
-        setUsers(INITIAL_USERS);
-        setSigningAssets([]);
-        setAuthReady(true);
-        setIsCheckingAccess(false);
-        return;
-      }
-
-      setIsCheckingAccess(true);
+  // Managed user accounts persisted in localStorage
+  const [users, setUsers] = useState<SystemUser[]>(() => {
+    const saved = localStorage.getItem('y_users');
+    if (saved) {
       try {
-        const profile = await resolveCloudAuthProfile(
-          fbUser.uid,
-          fbUser.email,
-          fbUser.emailVerified
-        );
-        setCloudProfile(profile);
-        if (profile.authorized && profile.userId) {
-          setCurrentUserId(profile.userId);
-        } else if (profile.isAdmin) {
-          setCurrentUserId(INITIAL_USERS[0].id);
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return parsed.map((u: SystemUser) =>
+            u.id === 'u-1' &&
+            u.username?.trim().toLowerCase() === 'admin' &&
+            u.fullName?.trim() === 'Nguyễn Văn Thiệp'
+              ? { ...u, fullName: 'Admin' }
+              : u
+          );
         }
       } catch {
-        setCloudProfile(null);
-        setAuthError('Không thể xác minh quyền truy cập từ hệ thống đám mây.');
-      } finally {
-        setAuthReady(true);
-        setIsCheckingAccess(false);
-      }
-    });
-    return unsubscribe;
-  }, []);
-
-  // Attach scoped real-time Firestore listeners once authenticated & authorized
-  const uid = firebaseUser?.uid;
-  const isAuthorized = Boolean(cloudProfile?.authorized);
-  const isCloudAdmin = Boolean(cloudProfile?.isAdmin);
-  const grantBranchId = cloudProfile?.branchId || '';
-  const grantScope = cloudProfile?.scope || '';
-  const grantUserId = cloudProfile?.userId || '';
-
-  useEffect(() => {
-    if (!authReady || !uid || !isAuthorized) return;
-    if (!isCloudAdmin && !grantBranchId && !grantScope) return;
-
-    const unsubs: Array<() => void> = [];
-
-    const buildScopedQuery = (colName: string, isBranchCol = false) => {
-      const colRef = collection(db, colName);
-      if (isCloudAdmin) {
-        return query(colRef, limit(500));
-      }
-      if (grantBranchId) {
-        return query(
-          colRef,
-          where(isBranchCol ? 'id' : 'branchId', '==', grantBranchId),
-          limit(500)
-        );
-      }
-      return query(
-        colRef,
-        where(isBranchCol ? 'scope' : 'branchScope', '==', grantScope),
-        limit(500)
-      );
-    };
-
-    const reportListenerError = (path: string) => (err: unknown) => {
-      setSyncError('Không thể tải dữ liệu trực tuyến từ Firebase.');
-      handleFirestoreError(err, OperationType.LIST, path);
-    };
-
-    unsubs.push(
-      onSnapshot(
-        buildScopedQuery('branches', true),
-        (snap) => {
-          setBranches(snap.docs.map((d) => ({ ...(d.data() as ChiDoan), id: d.id })));
-        },
-        reportListenerError('branches')
-      )
-    );
-
-    unsubs.push(
-      onSnapshot(
-        buildScopedQuery('members'),
-        (snap) => {
-          setMembers(snap.docs.map((d) => ({ ...(d.data() as DoanVien), id: d.id })));
-        },
-        reportListenerError('members')
-      )
-    );
-
-    unsubs.push(
-      onSnapshot(
-        buildScopedQuery('fees'),
-        (snap) => {
-          setFees(snap.docs.map((d) => ({ ...(d.data() as DoanPhi), id: d.id })));
-        },
-        reportListenerError('fees')
-      )
-    );
-
-    unsubs.push(
-      onSnapshot(
-        buildScopedQuery('transfers'),
-        (snap) => {
-          setTransfers(
-            snap.docs.map((d) => ({ ...(d.data() as ChuyenSinhHoat), id: d.id }))
-          );
-        },
-        reportListenerError('transfers')
-      )
-    );
-
-    unsubs.push(
-      onSnapshot(
-        buildScopedQuery('evaluations'),
-        (snap) => {
-          setEvaluations(
-            snap.docs.map((d) => ({ ...(d.data() as DanhGiaXepLoai), id: d.id }))
-          );
-        },
-        reportListenerError('evaluations')
-      )
-    );
-
-    const usersQuery = isCloudAdmin
-      ? query(collection(db, 'users'), limit(200))
-      : query(
-          collection(db, 'users'),
-          where('id', '==', grantUserId || '__none__'),
-          limit(5)
-        );
-    unsubs.push(
-      onSnapshot(
-        usersQuery,
-        (snap) => {
-          const loaded = snap.docs.map((d) => ({
-            ...(d.data() as SystemUser),
-            id: d.id,
-          }));
-          if (loaded.length > 0) {
-            setUsers(loaded);
-          } else if (isCloudAdmin) {
-            setUsers(INITIAL_USERS);
-          }
-        },
-        reportListenerError('users')
-      )
-    );
-
-    const assetsQuery = isCloudAdmin
-      ? query(collection(db, 'signingAssets'), limit(200))
-      : query(
-          collection(db, 'signingAssets'),
-          where('assetType', 'in', ['stamp', 'signature']),
-          limit(200)
-        );
-    unsubs.push(
-      onSnapshot(
-        assetsQuery,
-        (snap) => {
-          setSigningAssets(
-            snap.docs.map((d) => ({ ...(d.data() as SigningAssetDoc), id: d.id }))
-          );
-        },
-        reportListenerError('signingAssets')
-      )
-    );
-
-    // Load shared review slip defaults once per session
-    getDoc(doc(db, 'settings', 'reviewSlipDefaults'))
-      .then((snap) => {
-        if (snap.exists()) {
-          const data = snap.data() as Record<string, unknown>;
-          const clean: Record<string, string> = {};
-          for (const [k, v] of Object.entries(data)) {
-            if (k !== 'updatedAt' && typeof v === 'string') {
-              clean[k] = v;
-            }
-          }
-          safeWriteJson(REVIEW_SLIP_DEFAULTS_KEY, clean);
-        }
-      })
-      .catch(() => {
-        // Ignore if document doesn't exist yet
-      });
-
-    return () => {
-      unsubs.forEach((unsub) => unsub());
-    };
-  }, [authReady, uid, isAuthorized, isCloudAdmin, grantBranchId, grantScope, grantUserId]);
-
-  // Merge non-PII signing assets so officers always see Admin's stamp and signatures
-  const usersWithAssets = useMemo<SystemUser[]>(() => {
-    const merged = [...users];
-    const byId = new Map(merged.map((u, idx) => [u.id, idx]));
-
-    for (const asset of signingAssets) {
-      const idx = byId.get(asset.userId);
-      if (idx !== undefined) {
-        const cur = merged[idx];
-        if (asset.assetType === 'stamp' && asset.image && !cur.stampImage) {
-          merged[idx] = {
-            ...cur,
-            stampImage: asset.image,
-            stampLabel: cur.stampLabel || asset.label,
-          };
-        }
-        if (asset.assetType === 'signature' && asset.image && !cur.signatureImage) {
-          merged[idx] = {
-            ...cur,
-            signatureImage: asset.image,
-            signatureName: cur.signatureName || asset.signerName,
-            signatureTitle: cur.signatureTitle || asset.signerTitle,
-          };
-        }
-      } else if (!isCloudAdmin) {
-        const stub: SystemUser = {
-          id: asset.userId,
-          username: asset.userId,
-          fullName: asset.signerName || (asset.role === 'ADMIN' ? 'Admin' : 'Cán bộ Đoàn'),
-          role: asset.role,
-          isActive: true,
-          stampImage: asset.assetType === 'stamp' ? asset.image : undefined,
-          stampLabel: asset.assetType === 'stamp' ? asset.label : undefined,
-          signatureImage: asset.assetType === 'signature' ? asset.image : undefined,
-          signatureName: asset.assetType === 'signature' ? asset.signerName : undefined,
-          signatureTitle: asset.assetType === 'signature' ? asset.signerTitle : undefined,
-        };
-        byId.set(stub.id, merged.length);
-        merged.push(stub);
+        // Fallback to initial users on malformed storage
       }
     }
-    return merged;
-  }, [users, signingAssets, isCloudAdmin]);
+    return INITIAL_USERS;
+  });
 
-  const currentUser = useMemo<SystemUser>(() => {
-    const activeMatched = usersWithAssets.find(
-      (u) => u.id === currentUserId && u.isActive !== false
-    );
-    if (activeMatched) return activeMatched;
+  const [currentUserId, setCurrentUserId] = useState<string>(() => {
+    return localStorage.getItem('y_current_user_id') || INITIAL_USERS[0].id;
+  });
 
-    if (cloudProfile && !cloudProfile.isAdmin) {
-      return {
-        id: cloudProfile.userId || 'officer',
-        username: firebaseUser?.email?.split('@')[0] || 'canbo',
-        fullName: firebaseUser?.displayName || firebaseUser?.email || 'Cán bộ Đoàn',
-        role: cloudProfile.role,
-        scope: cloudProfile.scope,
-        branchId: cloudProfile.branchId,
-        isActive: true,
-      };
-    }
+  const currentUser =
+    users.find((u) => u.id === currentUserId && u.isActive !== false) ||
+    users.find((u) => u.role === 'ADMIN' && u.isActive !== false) ||
+    users.find((u) => u.isActive !== false) ||
+    INITIAL_USERS[0];
 
-    return (
-      usersWithAssets.find((u) => u.role === 'ADMIN' && u.isActive !== false) ||
-      usersWithAssets.find((u) => u.isActive !== false) ||
-      INITIAL_USERS[0]
-    );
-  }, [usersWithAssets, currentUserId, cloudProfile, firebaseUser]);
+  // Main databases managed via state
+  const [branches, setBranches] = useState<ChiDoan[]>(() => {
+    const saved = localStorage.getItem('y_branches');
+    return saved ? JSON.parse(saved) : INITIAL_BRANCHES;
+  });
 
-  const isAdmin = currentUser.role === 'ADMIN';
+  const [members, setMembers] = useState<DoanVien[]>(() => {
+    const saved = localStorage.getItem('y_members');
+    return saved ? JSON.parse(saved) : INITIAL_MEMBERS;
+  });
+
+  const [fees, setFees] = useState<DoanPhi[]>(() => {
+    const saved = localStorage.getItem('y_fees');
+    return saved ? JSON.parse(saved) : INITIAL_FEES;
+  });
+
+  const [transfers, setTransfers] = useState<ChuyenSinhHoat[]>(() => {
+    const saved = localStorage.getItem('y_transfers');
+    return saved ? JSON.parse(saved) : INITIAL_TRANSFERS;
+  });
+
+  const [evaluations, setEvaluations] = useState<DanhGiaXepLoai[]>(() => {
+    const saved = localStorage.getItem('y_evaluations');
+    return saved ? JSON.parse(saved) : INITIAL_EVALUATIONS;
+  });
+
+  // Save changes to localStorage on state mutations
+  useEffect(() => {
+    localStorage.setItem('y_branches', JSON.stringify(branches));
+  }, [branches]);
 
   useEffect(() => {
-    if (!isAdmin && !NON_ADMIN_ALLOWED_TABS.has(activeTab)) {
+    localStorage.setItem('y_members', JSON.stringify(members));
+  }, [members]);
+
+  useEffect(() => {
+    localStorage.setItem('y_fees', JSON.stringify(fees));
+  }, [fees]);
+
+  useEffect(() => {
+    localStorage.setItem('y_transfers', JSON.stringify(transfers));
+  }, [transfers]);
+
+  useEffect(() => {
+    localStorage.setItem('y_evaluations', JSON.stringify(evaluations));
+  }, [evaluations]);
+
+  useEffect(() => {
+    localStorage.setItem('y_users', JSON.stringify(users));
+  }, [users]);
+
+  useEffect(() => {
+    localStorage.setItem('y_current_user_id', currentUser.id);
+  }, [currentUser.id]);
+
+  useEffect(() => {
+    localStorage.setItem('y_is_logged_in', String(isAuthenticated));
+  }, [isAuthenticated]);
+
+  useEffect(() => {
+    if (currentUser.role !== 'ADMIN' && !NON_ADMIN_ALLOWED_TABS.has(activeTab)) {
       setActiveTab('dashboard');
     }
-  }, [isAdmin, activeTab]);
+  }, [currentUser.role, activeTab]);
 
   useEffect(() => {
     if (!isAccountMenuOpen) return;
@@ -423,15 +187,7 @@ export default function App() {
     };
   }, [isAccountMenuOpen]);
 
-  const runCloudOp = (promise: Promise<void>, fallbackMessage: string) => {
-    setSyncError(null);
-    promise.catch((err) => {
-      console.error(fallbackMessage, err);
-      setSyncError(fallbackMessage);
-    });
-  };
-
-  // Handler functions (sync directly with Firestore)
+  // Handler functions
   const handleAddMember = (newMember: Omit<DoanVien, 'id' | 'createdAt'>) => {
     const existingIds = new Set(members.map((m) => m.id));
     let nextNum = members.length + 1;
@@ -446,37 +202,19 @@ export default function App() {
       createdAt: new Date().toISOString(),
     };
     setMembers((prev) => [entry, ...prev]);
-    runCloudOp(
-      saveMemberToCloud(entry, branches),
-      'Không thể lưu hồ sơ đoàn viên mới lên đám mây.'
-    );
   };
 
   const handleUpdateMember = (updatedMember: DoanVien) => {
-    setMembers((prev) =>
-      prev.map((m) => (m.id === updatedMember.id ? updatedMember : m))
-    );
-    runCloudOp(
-      saveMemberToCloud(updatedMember, branches),
-      'Không thể cập nhật hồ sơ đoàn viên lên đám mây.'
-    );
+    setMembers((prev) => prev.map((m) => (m.id === updatedMember.id ? updatedMember : m)));
   };
 
   const handleDeleteMember = (id: string) => {
     setMembers((prev) => prev.filter((m) => m.id !== id));
-    runCloudOp(
-      deleteMemberFromCloud(id),
-      'Không thể xóa hồ sơ đoàn viên trên đám mây.'
-    );
   };
 
   const handleDeleteMembers = (ids: string[]) => {
     const idSet = new Set(ids);
     setMembers((prev) => prev.filter((m) => !idSet.has(m.id)));
-    runCloudOp(
-      deleteMembersBatchFromCloud(ids),
-      'Không thể xóa danh sách đoàn viên đã chọn trên đám mây.'
-    );
   };
 
   const handleAddBranch = (newBranch: Omit<ChiDoan, 'id'>) => {
@@ -493,123 +231,84 @@ export default function App() {
       id,
     };
     setBranches((prev) => [...prev, entry]);
-    runCloudOp(
-      saveBranchToCloud(entry),
-      'Không thể thêm chi đoàn mới lên đám mây.'
-    );
   };
 
   const handleUpdateBranch = (updatedBranch: ChiDoan) => {
-    setBranches((prev) =>
-      prev.map((b) => (b.id === updatedBranch.id ? updatedBranch : b))
-    );
-    runCloudOp(
-      saveBranchToCloud(updatedBranch),
-      'Không thể cập nhật chi đoàn lên đám mây.'
-    );
+    setBranches((prev) => prev.map((b) => (b.id === updatedBranch.id ? updatedBranch : b)));
   };
 
   const handleDeleteBranch = (id: string) => {
-    const affected = members.filter((m) => m.branchId === id);
-    const nextBranches = branches.filter((b) => b.id !== id);
-    setBranches(nextBranches);
-    setMembers((prev) =>
-      prev.map((m) => (m.branchId === id ? { ...m, branchId: '' } : m))
-    );
-    runCloudOp(
-      (async () => {
-        await deleteBranchFromCloud(id);
-        for (const m of affected) {
-          await saveMemberToCloud({ ...m, branchId: '' }, nextBranches);
-        }
-      })(),
-      'Không thể xóa chi đoàn trên đám mây.'
-    );
+    setBranches((prev) => prev.filter((b) => b.id !== id));
+    // Set members belonging to this branch to empty branch
+    setMembers((prev) => prev.map((m) => m.branchId === id ? { ...m, branchId: '' } : m));
   };
 
   const handleToggleFeeStatus = (
-    memberId: string,
-    year: number,
-    month: number,
-    isPaid: boolean,
+    memberId: string, 
+    year: number, 
+    month: number, 
+    isPaid: boolean, 
     amount?: number
   ) => {
-    const existingFee = fees.find(
+    const feeIndex = fees.findIndex(
       (f) => f.memberId === memberId && f.year === year && f.month === month
     );
-    const updatedRecord: DoanPhi = existingFee
-      ? {
-          ...existingFee,
-          status: isPaid ? 'PAID' : 'UNPAID',
-          payDate: isPaid ? new Date().toISOString().split('T')[0] : undefined,
-        }
-      : {
-          id: `f-${Date.now()}-${memberId}`,
-          memberId,
-          year,
-          month,
-          amount: amount || 2000,
+
+    if (feeIndex > -1) {
+      // Modify existing
+      setFees((prev) => {
+        const copy = [...prev];
+        copy[feeIndex] = {
+          ...copy[feeIndex],
           status: isPaid ? 'PAID' : 'UNPAID',
           payDate: isPaid ? new Date().toISOString().split('T')[0] : undefined,
         };
-
-    setFees((prev) => {
-      const idx = prev.findIndex((f) => f.id === updatedRecord.id);
-      if (idx > -1) {
-        const copy = [...prev];
-        copy[idx] = updatedRecord;
         return copy;
-      }
-      return [...prev, updatedRecord];
-    });
-    runCloudOp(
-      saveFeeToCloud(updatedRecord, members, branches),
-      'Không thể lưu trạng thái đoàn phí lên đám mây.'
-    );
+      });
+    } else {
+      // Create new fee record
+      const id = `f-${Date.now()}-${memberId}`;
+      const newRecord: DoanPhi = {
+        id,
+        memberId,
+        year,
+        month,
+        amount: amount || 2000,
+        status: isPaid ? 'PAID' : 'UNPAID',
+        payDate: isPaid ? new Date().toISOString().split('T')[0] : undefined,
+      };
+      setFees((prev) => [...prev, newRecord]);
+    }
   };
 
-  const handlePayGroupFee = (
-    memberIds: string[],
-    year: number,
-    month: number,
-    amount: number
-  ) => {
-    const payDate = new Date().toISOString().split('T')[0];
-    const changed: DoanPhi[] = [];
+  const handlePayGroupFee = (memberIds: string[], year: number, month: number, amount: number) => {
+    setFees((prev) => {
+      let updatedFees = [...prev];
+      memberIds.forEach((memberId) => {
+        const feeIndex = updatedFees.findIndex(
+          (f) => f.memberId === memberId && f.year === year && f.month === month
+        );
 
-    const nextFees = [...fees];
-    memberIds.forEach((memberId) => {
-      const feeIndex = nextFees.findIndex(
-        (f) => f.memberId === memberId && f.year === year && f.month === month
-      );
-      if (feeIndex > -1) {
-        const updated: DoanPhi = {
-          ...nextFees[feeIndex],
-          status: 'PAID',
-          payDate,
-        };
-        nextFees[feeIndex] = updated;
-        changed.push(updated);
-      } else {
-        const created: DoanPhi = {
-          id: `f-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-          memberId,
-          year,
-          month,
-          amount,
-          status: 'PAID',
-          payDate,
-        };
-        nextFees.push(created);
-        changed.push(created);
-      }
+        if (feeIndex > -1) {
+          updatedFees[feeIndex] = {
+            ...updatedFees[feeIndex],
+            status: 'PAID',
+            payDate: new Date().toISOString().split('T')[0],
+          };
+        } else {
+          updatedFees.push({
+            id: `f-${Math.random().toString(36).substr(2, 9)}`,
+            memberId,
+            year,
+            month,
+            amount,
+            status: 'PAID',
+            payDate: new Date().toISOString().split('T')[0],
+          });
+        }
+      });
+      return updatedFees;
     });
-
-    setFees(nextFees);
-    runCloudOp(
-      saveFeesBatchToCloud(changed, members, branches),
-      'Không thể lưu thu đoàn phí hàng loạt lên đám mây.'
-    );
   };
 
   const handleAddTransfer = (newTransfer: Omit<ChuyenSinhHoat, 'id' | 'status'>) => {
@@ -626,20 +325,13 @@ export default function App() {
       status: 'PENDING',
     };
     setTransfers((prev) => [entry, ...prev]);
-    runCloudOp(
-      saveTransferToCloud(entry, members, branches),
-      'Không thể lưu phiếu chuyển sinh hoạt lên đám mây.'
-    );
   };
 
   const handleUpdateTransfer = (updated: ChuyenSinhHoat) => {
     const prevRecord = transfers.find((t) => t.id === updated.id);
     setTransfers((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
-    runCloudOp(
-      saveTransferToCloud(updated, members, branches),
-      'Không thể cập nhật lịch sử chuyển sinh hoạt lên đám mây.'
-    );
 
+    // Sync member status when transitioning into APPROVED or changing type while APPROVED
     if (
       updated.status === 'APPROVED' &&
       (!prevRecord ||
@@ -647,66 +339,37 @@ export default function App() {
         prevRecord.transferType !== updated.transferType ||
         prevRecord.memberId !== updated.memberId)
     ) {
-      const target = members.find((m) => m.id === updated.memberId);
-      if (target) {
-        const nextMember: DoanVien = {
-          ...target,
-          status: updated.transferType === 'OUTGOING' ? 'TRANSFERRED' : 'ACTIVE',
-        };
-        setMembers((prev) =>
-          prev.map((m) => (m.id === nextMember.id ? nextMember : m))
-        );
-        runCloudOp(
-          saveMemberToCloud(nextMember, branches),
-          'Không thể đồng bộ trạng thái đoàn viên sau chuyển sinh hoạt.'
-        );
-      }
+      const isOutgoing = updated.transferType === 'OUTGOING';
+      setMembers((prev) =>
+        prev.map((m) =>
+          m.id === updated.memberId
+            ? { ...m, status: isOutgoing ? 'TRANSFERRED' : 'ACTIVE' }
+            : m
+        )
+      );
     }
   };
 
   const handleDeleteTransfer = (id: string) => {
     setTransfers((prev) => prev.filter((t) => t.id !== id));
-    runCloudOp(
-      deleteTransferFromCloud(id),
-      'Không thể xóa lịch sử chuyển sinh hoạt trên đám mây.'
-    );
   };
 
-  const handleProcessTransfer = (
-    id: string,
-    status: TransferStatus,
-    note?: string
-  ) => {
-    const transferRec = transfers.find((t) => t.id === id);
-    if (!transferRec) return;
-
-    const updatedTransfer: ChuyenSinhHoat = {
-      ...transferRec,
-      status,
-      note: note || transferRec.note,
-    };
-    setTransfers((prev) => prev.map((t) => (t.id === id ? updatedTransfer : t)));
-    runCloudOp(
-      saveTransferToCloud(updatedTransfer, members, branches),
-      'Không thể xử lý chuyển sinh hoạt trên đám mây.'
+  const handleProcessTransfer = (id: string, status: TransferStatus, note?: string) => {
+    setTransfers((prev) =>
+      prev.map((t) => (t.id === id ? { ...t, status, note: note || t.note } : t))
     );
 
-    if (status === 'APPROVED') {
-      const target = members.find((m) => m.id === transferRec.memberId);
-      if (target) {
-        const nextMember: DoanVien = {
-          ...target,
-          status:
-            transferRec.transferType === 'OUTGOING' ? 'TRANSFERRED' : 'ACTIVE',
-        };
-        setMembers((prev) =>
-          prev.map((m) => (m.id === nextMember.id ? nextMember : m))
-        );
-        runCloudOp(
-          saveMemberToCloud(nextMember, branches),
-          'Không thể đồng bộ trạng thái đoàn viên lên đám mây.'
-        );
-      }
+    // If approved, update member status automatically
+    const transferRec = transfers.find((t) => t.id === id);
+    if (transferRec && status === 'APPROVED') {
+      const isOutgoing = transferRec.transferType === 'OUTGOING';
+      setMembers((prev) =>
+        prev.map((m) =>
+          m.id === transferRec.memberId
+            ? { ...m, status: isOutgoing ? 'TRANSFERRED' : 'ACTIVE' }
+            : m
+        )
+      );
     }
   };
 
@@ -717,121 +380,67 @@ export default function App() {
     notes?: string,
     reviewSlip?: DanhGiaXepLoai['reviewSlip']
   ) => {
-    const existingEval = evaluations.find(
-      (e) => e.memberId === memberId && e.year === year
-    );
-    const updatedEval: DanhGiaXepLoai = existingEval
-      ? {
-          ...existingEval,
-          rating,
-          notes: notes !== undefined ? notes : existingEval.notes,
-          reviewSlip:
-            reviewSlip !== undefined ? reviewSlip : existingEval.reviewSlip,
-        }
-      : {
-          id: `e-${Date.now()}-${memberId}`,
-          memberId,
-          year,
-          rating,
-          notes,
-          reviewSlip,
-        };
+    const evalIndex = evaluations.findIndex((e) => e.memberId === memberId && e.year === year);
 
-    setEvaluations((prev) => {
-      const idx = prev.findIndex((e) => e.id === updatedEval.id);
-      if (idx > -1) {
+    if (evalIndex > -1) {
+      setEvaluations((prev) => {
         const copy = [...prev];
-        copy[idx] = updatedEval;
+        copy[evalIndex] = {
+          ...copy[evalIndex],
+          rating,
+          notes: notes !== undefined ? notes : copy[evalIndex].notes,
+          reviewSlip: reviewSlip !== undefined ? reviewSlip : copy[evalIndex].reviewSlip,
+        };
         return copy;
-      }
-      return [...prev, updatedEval];
-    });
-
-    runCloudOp(
-      saveEvaluationToCloud(updatedEval, members, branches),
-      'Không thể lưu đánh giá xếp loại lên đám mây.'
-    );
-
-    if (reviewSlip) {
-      runCloudOp(
-        saveReviewSlipDefaultsToCloud({
-          communeUnion: reviewSlip.communeUnion,
-          residenceBranch: reviewSlip.residenceBranch,
-          location: reviewSlip.location,
-          schoolName: reviewSlip.schoolName,
-          regulationIssuer: reviewSlip.regulationIssuer,
-          communeConfirmTitle: reviewSlip.communeConfirmTitle,
-          communeSecretary: reviewSlip.communeSecretary,
-        }),
-        'Không thể lưu thông tin mặc định phiếu đánh giá lên đám mây.'
-      );
+      });
+    } else {
+      const id = `e-${Date.now()}-${memberId}`;
+      const newRecord: DanhGiaXepLoai = {
+        id,
+        memberId,
+        year,
+        rating,
+        notes,
+        reviewSlip,
+      };
+      setEvaluations((prev) => [...prev, newRecord]);
     }
   };
 
-  const handleLogout = async () => {
+  const handleLoginSuccess = (user: SystemUser) => {
+    setCurrentUserId(user.id);
+    setIsAuthenticated(true);
+    setIsMobileMenuOpen(false);
+    setIsAccountMenuOpen(false);
+    setActiveTab('dashboard');
+  };
+
+  const handleLogout = () => {
+    setIsAuthenticated(false);
     setIsMobileMenuOpen(false);
     setIsAccountMenuOpen(false);
     setIsSignatureModalOpen(false);
     setIsStampModalOpen(false);
-    setIsBackupModalOpen(false);
-    try {
-      await signOut(auth);
-    } catch {
-      setSyncError('Không thể đăng xuất lúc này.');
-    }
-  };
-
-  const handleRestoreBackup = async (backup: AppBackupData): Promise<boolean> => {
-    try {
-      await restoreBackupToCloud(backup);
-      if (backup.reviewSlipDefaults) {
-        safeWriteJson(REVIEW_SLIP_DEFAULTS_KEY, backup.reviewSlipDefaults);
-      }
-      return true;
-    } catch (err) {
-      console.error('Restore backup failed:', err);
-      return false;
-    }
   };
 
   const handleSaveSignature = (
     updates: Pick<SystemUser, 'signatureImage' | 'signatureTitle' | 'signatureName'>
   ) => {
-    const nextUser: SystemUser = { ...currentUser, ...updates };
-    setUsers((prev) => {
-      const exists = prev.some((u) => u.id === currentUser.id);
-      if (exists) {
-        return prev.map((u) => (u.id === currentUser.id ? nextUser : u));
-      }
-      return [...prev, nextUser];
-    });
-    runCloudOp(
-      isCloudAdmin
-        ? saveUserToCloud(nextUser)
-        : syncSigningAsset(nextUser),
-      'Không thể lưu chữ ký lên đám mây.'
+    setUsers((prev) =>
+      prev.map((u) => (u.id === currentUser.id ? { ...u, ...updates } : u))
     );
   };
 
   const handleSaveStamp = (
     updates: Pick<SystemUser, 'stampImage' | 'stampLabel'>
   ) => {
-    const nextUser: SystemUser = { ...currentUser, ...updates };
-    setUsers((prev) => {
-      const exists = prev.some((u) => u.id === currentUser.id);
-      if (exists) {
-        return prev.map((u) => (u.id === currentUser.id ? nextUser : u));
-      }
-      return [...prev, nextUser];
-    });
-    runCloudOp(
-      saveUserToCloud(nextUser),
-      'Không thể lưu con dấu lên đám mây.'
+    setUsers((prev) =>
+      prev.map((u) => (u.id === currentUser.id ? { ...u, ...updates } : u))
     );
   };
 
   const handleSwitchUser = (targetUser: SystemUser) => {
-    if (!isCloudAdmin || targetUser.isActive === false) return;
+    if (targetUser.isActive === false) return;
     setCurrentUserId(targetUser.id);
     if (targetUser.role !== 'ADMIN' && !NON_ADMIN_ALLOWED_TABS.has(activeTab)) {
       setActiveTab('dashboard');
@@ -846,19 +455,10 @@ export default function App() {
       isActive: newUser.isActive !== false,
     };
     setUsers((prev) => [...prev, entry]);
-    runCloudOp(
-      saveUserToCloud(entry),
-      'Không thể lưu tài khoản mới lên đám mây.'
-    );
   };
 
   const handleUpdateUser = (updatedUser: SystemUser) => {
-    const prevUser = users.find((u) => u.id === updatedUser.id);
     setUsers((prev) => prev.map((u) => (u.id === updatedUser.id ? updatedUser : u)));
-    runCloudOp(
-      saveUserToCloud(updatedUser, prevUser?.username),
-      'Không thể cập nhật tài khoản lên đám mây.'
-    );
     if (
       updatedUser.id === currentUser.id &&
       updatedUser.role !== 'ADMIN' &&
@@ -869,7 +469,6 @@ export default function App() {
   };
 
   const handleDeleteUser = (id: string) => {
-    const target = users.find((u) => u.id === id);
     setUsers((prev) => {
       const next = prev.filter((u) => u.id !== id);
       if (id === currentUserId) {
@@ -880,15 +479,11 @@ export default function App() {
       }
       return next;
     });
-    if (target) {
-      runCloudOp(
-        deleteUserFromCloud(target),
-        'Không thể xóa tài khoản trên đám mây.'
-      );
-    }
   };
 
-  // Scoped datasets enforced by role
+  const isAdmin = currentUser.role === 'ADMIN';
+
+  // Scoped datasets enforced by role: Admin (full), Bí thư đoàn trường (school branches), Bí thư thôn (village branches)
   const visibleBranches = branches.filter((b) => canAccessBranch(currentUser, b));
   const visibleBranchIds = new Set(visibleBranches.map((b) => b.id));
   const visibleMembers = isAdmin
@@ -905,6 +500,7 @@ export default function App() {
     ? evaluations
     : evaluations.filter((e) => visibleMemberIds.has(e.memberId));
 
+  // Strict single-branch scope for non-Admin Dashboard & statistics (never aggregates other branches)
   const lockedOwnBranch = !isAdmin
     ? (currentUser.branchId
         ? visibleBranches.find((b) => b.id === currentUser.branchId)
@@ -915,15 +511,11 @@ export default function App() {
     : lockedOwnBranch
       ? [lockedOwnBranch]
       : [];
-  const scopedDashboardBranchIds = new Set(
-    scopedDashboardBranches.map((b) => b.id)
-  );
+  const scopedDashboardBranchIds = new Set(scopedDashboardBranches.map((b) => b.id));
   const scopedDashboardMembers = isAdmin
     ? visibleMembers
     : visibleMembers.filter((m) => scopedDashboardBranchIds.has(m.branchId));
-  const scopedDashboardMemberIds = new Set(
-    scopedDashboardMembers.map((m) => m.id)
-  );
+  const scopedDashboardMemberIds = new Set(scopedDashboardMembers.map((m) => m.id));
   const scopedDashboardFees = isAdmin
     ? visibleFees
     : visibleFees.filter((f) => scopedDashboardMemberIds.has(f.memberId));
@@ -934,6 +526,7 @@ export default function App() {
     ? visibleEvaluations
     : visibleEvaluations.filter((e) => scopedDashboardMemberIds.has(e.memberId));
 
+  // Tab navigation config
   const allNavItems = [
     { id: 'dashboard', name: 'Tổng quan', icon: Home, adminOnly: false },
     { id: 'branches', name: 'Danh sách Chi đoàn', icon: Home, adminOnly: true },
@@ -950,16 +543,12 @@ export default function App() {
     ? allNavItems
     : allNavItems.filter((item) => NON_ADMIN_ALLOWED_TABS.has(item.id));
 
-  if (!authReady || isCheckingAccess || !firebaseUser || !cloudProfile?.authorized) {
+  if (!isAuthenticated) {
     return (
       <LoginPage
-        isLoadingAuth={!authReady || isCheckingAccess}
-        unauthorizedEmail={
-          authReady && !isCheckingAccess && firebaseUser && !cloudProfile?.authorized
-            ? firebaseUser.email
-            : null
-        }
-        authError={authError}
+        users={users}
+        branches={branches}
+        onLoginSuccess={handleLoginSuccess}
       />
     );
   }
@@ -968,6 +557,7 @@ export default function App() {
     <div id="application-container" className="min-h-screen bg-slate-50 flex flex-col md:flex-row antialiased font-sans">
       {/* Side Navigation Bar */}
       <aside className={`bg-slate-900 text-slate-100 flex-shrink-0 w-full md:w-64 flex flex-col transition-all duration-300 z-30 ${isMobileMenuOpen ? 'block' : 'hidden md:flex'}`}>
+        {/* Brand Banner */}
         <div className="p-6 border-b border-slate-800 bg-slate-950/50 flex items-center gap-3">
           <img
             src={huyHieuDoanImg}
@@ -981,6 +571,7 @@ export default function App() {
           </div>
         </div>
 
+        {/* Sidebar Nav Items */}
         <nav className="p-4 space-y-1 flex-grow">
           {navItems.map((item) => {
             const Icon = item.icon;
@@ -1008,10 +599,12 @@ export default function App() {
             );
           })}
         </nav>
+
       </aside>
 
       {/* Main Content Workspace */}
       <main className="flex-grow flex flex-col min-w-0 bg-slate-50">
+        {/* Mobile Header Bar */}
         <header className="md:hidden bg-slate-900 text-slate-100 p-4 flex items-center justify-between shadow-md">
           <div className="flex items-center gap-2.5 min-w-0">
             <img
@@ -1030,8 +623,9 @@ export default function App() {
           </button>
         </header>
 
-        {/* Global Floating Header */}
+        {/* Global Floating Header (Bento Styled) */}
         <div className="mx-4 mt-4 md:mx-8 md:mt-6 bg-white p-4 rounded-2xl shadow-sm border border-slate-200 flex flex-col xl:flex-row xl:items-center justify-between gap-4 transition-all">
+          {/* Breadcrumb or Active category */}
           <div className="text-left flex items-center space-x-3.5 min-w-0">
             <img
               src={huyHieuDoanImg}
@@ -1047,6 +641,7 @@ export default function App() {
             </div>
           </div>
 
+          {/* Active Account Dropdown Menu */}
           <div ref={accountMenuRef} className="relative self-start xl:self-center flex-shrink-0">
             <button
               type="button"
@@ -1082,9 +677,7 @@ export default function App() {
               >
                 <div className="px-4 py-2.5 border-b border-slate-100 bg-slate-50/70">
                   <p className="text-xs font-extrabold text-slate-800 truncate">{currentUser.fullName}</p>
-                  <p className="text-[11px] text-slate-500 truncate">
-                    @{currentUser.username}
-                  </p>
+                  <p className="text-[11px] text-slate-500 truncate">@{currentUser.username}</p>
                 </div>
 
                 <div className="p-1.5 space-y-1">
@@ -1096,6 +689,7 @@ export default function App() {
                       setIsSignatureModalOpen(true);
                     }}
                     className="w-full px-3 py-2.5 rounded-xl hover:bg-indigo-50 text-slate-700 hover:text-indigo-700 text-xs font-bold flex items-center justify-between transition-colors cursor-pointer"
+                    title="Cập nhật chức danh ký và tải chữ ký (có xóa nền)"
                   >
                     <span className="inline-flex items-center gap-2.5">
                       <PenTool className="w-4 h-4 text-indigo-600" />
@@ -1115,6 +709,7 @@ export default function App() {
                         setIsStampModalOpen(true);
                       }}
                       className="w-full px-3 py-2.5 rounded-xl hover:bg-rose-50 text-slate-700 hover:text-rose-700 text-xs font-bold flex items-center justify-between transition-colors cursor-pointer"
+                      title="Tải ảnh con dấu Đoàn xã (chỉ tài khoản Admin)"
                     >
                       <span className="inline-flex items-center gap-2.5">
                         <Stamp className="w-4 h-4 text-rose-600" />
@@ -1126,23 +721,6 @@ export default function App() {
                     </button>
                   )}
 
-                  {isCloudAdmin && (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setIsAccountMenuOpen(false);
-                        setIsBackupModalOpen(true);
-                      }}
-                      className="w-full px-3 py-2.5 rounded-xl hover:bg-emerald-50 text-slate-700 hover:text-emerald-700 text-xs font-bold flex items-center justify-between transition-colors cursor-pointer"
-                    >
-                      <span className="inline-flex items-center gap-2.5">
-                        <Database className="w-4 h-4 text-emerald-600" />
-                        <span>Sao lưu &amp; Khôi phục</span>
-                      </span>
-                    </button>
-                  )}
-
                   <div className="my-1 border-t border-slate-100" />
 
                   <button
@@ -1150,6 +728,7 @@ export default function App() {
                     role="menuitem"
                     onClick={handleLogout}
                     className="w-full px-3 py-2.5 rounded-xl hover:bg-rose-50 text-rose-600 hover:text-rose-700 text-xs font-bold flex items-center gap-2.5 transition-colors cursor-pointer"
+                    title="Đăng xuất về trang đăng nhập"
                   >
                     <LogOut className="w-4 h-4" />
                     <span>Thoát tài khoản</span>
@@ -1160,22 +739,7 @@ export default function App() {
           </div>
         </div>
 
-        {syncError && (
-          <div className="mx-4 mt-3 md:mx-8 p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 flex-shrink-0" />
-              <span>{syncError}</span>
-            </span>
-            <button
-              type="button"
-              onClick={() => setSyncError(null)}
-              className="text-[11px] font-bold underline cursor-pointer"
-            >
-              Ẩn
-            </button>
-          </div>
-        )}
-
+        {/* Actual Dynamic Tab Panel Component Workspace wrapper */}
         <div className="px-4 py-4 md:px-8 md:py-6 flex-grow overflow-x-hidden">
           {activeTab === 'dashboard' && (
             <Dashboard
@@ -1196,7 +760,7 @@ export default function App() {
               fees={visibleFees}
               evaluations={visibleEvaluations}
               transfers={visibleTransfers}
-              users={usersWithAssets}
+              users={users}
               currentUser={currentUser}
               canViewProfile={isAdmin}
               canAdmit={!isAdmin}
@@ -1210,7 +774,7 @@ export default function App() {
             <MemberManager
               members={visibleMembers}
               branches={visibleBranches}
-              users={usersWithAssets}
+              users={users}
               fees={visibleFees}
               evaluations={visibleEvaluations}
               currentUser={currentUser}
@@ -1264,7 +828,7 @@ export default function App() {
               evaluations={visibleEvaluations}
               fees={visibleFees}
               transfers={visibleTransfers}
-              users={usersWithAssets}
+              users={users}
               currentUser={currentUser}
               onUpsertEvaluation={handleUpsertEvaluation}
             />
@@ -1283,19 +847,22 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'help' && <HelpManual />}
-
-          <footer className="mt-auto px-4 py-6 md:px-8 bg-white border-t border-slate-200 text-center space-y-1">
-            <p className="text-xs font-bold text-slate-700">
-              Copyright © 2026. Nguyễn Văn Thiệp - Bí thư đoàn trường Tiểu học An Thịnh
-            </p>
-            <p className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider">
-              Hệ thống Quản lý Số hóa Đoàn viên xã Trung Kênh, Thành phố Bắc Ninh
-            </p>
-          </footer>
+          {activeTab === 'help' && (
+            <HelpManual />
+          )}
+        {/* Author / System Copyright Footer */}
+        <footer className="mt-auto px-4 py-6 md:px-8 bg-white border-t border-slate-200 text-center space-y-1">
+          <p className="text-xs font-bold text-slate-700">
+            Copyright © 2026. Nguyễn Văn Thiệp - Bí thư đoàn trường Tiểu học An Thịnh
+          </p>
+          <p className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider">
+            Hệ thống Quản lý Số hóa Đoàn viên xã Trung Kênh, Thành phố Bắc Ninh
+          </p>
+        </footer>
         </div>
       </main>
 
+      {/* Signature & Signing Info Modal */}
       {isSignatureModalOpen && (
         <SignatureModal
           user={currentUser}
@@ -1305,27 +872,13 @@ export default function App() {
         />
       )}
 
+      {/* Official Stamp Modal (Admin only) */}
       {isAdmin && isStampModalOpen && (
         <StampModal
           user={currentUser}
           scopeDescription={getUserScopeDescription(currentUser, branches)}
           onClose={() => setIsStampModalOpen(false)}
           onSave={handleSaveStamp}
-        />
-      )}
-
-      {isCloudAdmin && isBackupModalOpen && (
-        <DataBackupModal
-          data={{
-            branches,
-            members,
-            fees,
-            transfers,
-            evaluations,
-            users,
-          }}
-          onClose={() => setIsBackupModalOpen(false)}
-          onRestore={handleRestoreBackup}
         />
       )}
     </div>

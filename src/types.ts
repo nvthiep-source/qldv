@@ -9,7 +9,6 @@ export interface SystemUser {
   scope?: BranchScope; // SCHOOL (Chi đoàn nhà trường) hoặc VILLAGE (Chi đoàn thôn)
   branchId?: string;   // Nếu gán cụ thể chi đoàn, tài khoản chỉ quản lý chi đoàn đó
   phone?: string;
-  googleEmail?: string; // Email Google được cấp quyền đăng nhập đám mây
   isActive?: boolean;  // Mặc định true; false = tạm khóa tài khoản
   passwordHash?: string;
   passwordSalt?: string;

@@ -16,10 +16,6 @@ import {
   matchesPhoneSearch,
 } from '../utils/phone';
 import {
-  provisionOfficerAuthAccount,
-  updateCurrentAuthPassword,
-} from '../utils/firebaseAuthHelpers';
-import {
   UserCog,
   Plus,
   Search,
@@ -509,21 +505,10 @@ export default function AccountManager({
       const resolvedDefaultPassword = getDefaultPasswordForUsername(cleanUsername);
 
       if (editingUser) {
-        const nextRawPassword = usingDefaultResetPassword
-          ? resolvedDefaultPassword
-          : resetNewPassword;
-
-        if (isResettingPassword && editingUser.id === currentUser.id) {
-          const pwRes = await updateCurrentAuthPassword(nextRawPassword);
-          if (pwRes.ok === false) {
-            setFormError(pwRes.message);
-            setIsSubmitting(false);
-            return;
-          }
-        }
-
         const updatedPasswordMeta = isResettingPassword
-          ? await hashPassword(nextRawPassword)
+          ? await hashPassword(
+              usingDefaultResetPassword ? resolvedDefaultPassword : resetNewPassword
+            )
           : {
               passwordHash: editingUser.passwordHash,
               passwordSalt: editingUser.passwordSalt,
@@ -539,50 +524,30 @@ export default function AccountManager({
         showNotice(
           'success',
           isResettingPassword
-            ? editingUser.id === currentUser.id
-              ? `Đã cập nhật mật khẩu đăng nhập mới cho "${trimmedName}".`
-              : `Đã cập nhật hồ sơ "${trimmedName}". Lưu ý: mật khẩu đăng nhập Firebase của tài khoản khác không thể ghi đè từ trình duyệt; nếu quên mật khẩu hãy tạo tên tài khoản mới.`
+            ? usingDefaultResetPassword
+              ? `Đã reset mật khẩu cho "${trimmedName}" về mặc định (${resolvedDefaultPassword}).`
+              : `Đã cập nhật tài khoản và reset mật khẩu cho "${trimmedName}".`
             : `Đã cập nhật tài khoản "${trimmedName}".`
         );
       } else {
-        const rawCreatePassword = usingDefaultCreatePassword
-          ? resolvedDefaultPassword
-          : password;
-
-        const prov = await provisionOfficerAuthAccount(
-          cleanUsername,
-          rawCreatePassword
+        const passwordMeta = await hashPassword(
+          usingDefaultCreatePassword ? resolvedDefaultPassword : password
         );
-        if (prov.ok === false && !prov.alreadyExists) {
-          setFormError(prov.message);
-          setIsSubmitting(false);
-          return;
-        }
-
-        const passwordMeta = await hashPassword(rawCreatePassword);
         onAddUser({
           ...basePayload,
           ...passwordMeta,
         });
-
-        if (prov.ok === false && prov.alreadyExists) {
-          showNotice(
-            'success',
-            `Đã cấp lại quyền chi đoàn cho "${cleanUsername}" (mật khẩu giữ theo tài khoản đã tạo trên hệ thống).`
-          );
-        } else {
-          showNotice(
-            'success',
-            usingDefaultCreatePassword
-              ? `Đã tạo tài khoản "${trimmedName}" (${cleanUsername}) với mật khẩu mặc định ${resolvedDefaultPassword}.`
-              : `Đã tạo tài khoản "${trimmedName}" (${cleanUsername}).`
-          );
-        }
+        showNotice(
+          'success',
+          usingDefaultCreatePassword
+            ? `Đã tạo tài khoản "${trimmedName}" với mật khẩu mặc định ${resolvedDefaultPassword}.`
+            : `Đã tạo tài khoản "${trimmedName}" (${getRoleLabel(role)}).`
+        );
       }
 
       setIsModalOpen(false);
     } catch {
-      setFormError('Không thể tạo/cập nhật tài khoản lúc này. Vui lòng thử lại.');
+      setFormError('Không thể mã hóa mật khẩu. Vui lòng thử lại.');
     } finally {
       setIsSubmitting(false);
     }
