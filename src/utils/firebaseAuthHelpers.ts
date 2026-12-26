@@ -28,7 +28,7 @@ export function mapAuthErrorToVietnamese(code: string): string {
       : '';
   switch (code) {
     case 'auth/operation-not-allowed':
-      return 'Chưa bật đăng nhập "Email/Password" trên Firebase Console. Bạn hãy bấm "Đăng nhập bằng Google" phía trên để vào dùng ngay nhé.';
+      return 'Chưa bật đăng nhập "Email/Password" trên Firebase Console. Bạn có thể bấm "Đăng nhập bằng Google" phía dưới để vào ngay, hoặc bật Email/Password trong Firebase Console để dùng tài khoản admin / admin.';
     case 'auth/unauthorized-domain':
       return currentHost
         ? `Tên miền "${currentHost}" chưa được thêm vào Authorized domains trong Firebase Console (Authentication → Settings → Authorized domains).`
