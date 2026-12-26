@@ -1,7 +1,25 @@
 import React, { useState } from 'react';
-import { signInWithPopup, signOut } from 'firebase/auth';
-import { auth, googleProvider } from '../firebase';
-import { AlertTriangle, Cloud, LogOut, ShieldAlert } from 'lucide-react';
+import {
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  signOut,
+} from 'firebase/auth';
+import { auth, BOOTSTRAP_ADMIN_AUTH_EMAIL } from '../firebase';
+import {
+  deriveAuthPassword,
+  mapAuthErrorToVietnamese,
+  usernameToAuthEmail,
+} from '../utils/firebaseAuthHelpers';
+import {
+  Lock,
+  User,
+  Eye,
+  EyeOff,
+  LogIn,
+  AlertTriangle,
+  LogOut,
+  ShieldAlert,
+} from 'lucide-react';
 import youthUnionLoginImg from '../assets/images/youth_union_login_1798207274833.jpg';
 import huyHieuDoanImg from '../assets/images/huy_hieu_doan.png';
 
@@ -16,30 +34,62 @@ export default function LoginPage({
   unauthorizedEmail = null,
   authError = null,
 }: LoginPageProps) {
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const handleGoogleSignIn = async () => {
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
     setError('');
+
+    const cleanUsername = username.trim().toLowerCase();
+    if (!cleanUsername) {
+      setError('Vui lòng nhập tên đăng nhập.');
+      return;
+    }
+    if (!password) {
+      setError('Vui lòng nhập mật khẩu.');
+      return;
+    }
+
+    const email = usernameToAuthEmail(cleanUsername);
+    const derivedPassword = deriveAuthPassword(password);
+
     setIsSubmitting(true);
     try {
-      await signInWithPopup(auth, googleProvider);
+      await signInWithEmailAndPassword(auth, email, derivedPassword);
     } catch (err: unknown) {
       const code =
         err && typeof err === 'object' && 'code' in err
           ? String((err as { code?: unknown }).code)
           : '';
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-        setError('Bạn đã đóng cửa sổ đăng nhập Google.');
-      } else if (code === 'auth/popup-blocked') {
-        setError('Trình duyệt đã chặn cửa sổ đăng nhập. Vui lòng cho phép popup rồi thử lại.');
-      } else if (code === 'auth/unauthorized-domain') {
-        setError(
-          'Tên miền trang web này chưa được thêm vào Authorized Domains trên Firebase Console.'
-        );
-      } else {
-        setError('Không thể đăng nhập bằng Google lúc này. Vui lòng thử lại.');
+
+      // First-time bootstrap for default Admin account (admin / admin)
+      if (
+        email === BOOTSTRAP_ADMIN_AUTH_EMAIL &&
+        password === 'admin' &&
+        (code === 'auth/user-not-found' || code === 'auth/invalid-credential')
+      ) {
+        try {
+          await createUserWithEmailAndPassword(auth, email, derivedPassword);
+          return;
+        } catch (createErr: unknown) {
+          const createCode =
+            createErr && typeof createErr === 'object' && 'code' in createErr
+              ? String((createErr as { code?: unknown }).code)
+              : '';
+          if (createCode === 'auth/email-already-in-use') {
+            setError('Mật khẩu chưa chính xác. Vui lòng thử lại.');
+          } else {
+            setError(mapAuthErrorToVietnamese(createCode));
+          }
+          return;
+        }
       }
+
+      setError(mapAuthErrorToVietnamese(code));
     } finally {
       setIsSubmitting(false);
     }
@@ -55,6 +105,9 @@ export default function LoginPage({
   };
 
   const displayError = error || authError;
+  const displayUnauthorizedUsername = unauthorizedEmail
+    ? unauthorizedEmail.split('@')[0]
+    : null;
 
   return (
     <div className="min-h-screen bg-slate-100 flex flex-col justify-between">
@@ -88,7 +141,7 @@ export default function LoginPage({
                   Đăng nhập theo đúng vai trò phụ trách
                 </h2>
                 <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-                  Dữ liệu được đồng bộ trực tiếp trên cơ sở dữ liệu đám mây Firebase, giúp xem và cập nhật thông tin đoàn viên nhất quán trên mọi trình duyệt và thiết bị.
+                  Mỗi tài khoản chỉ truy cập đúng phạm vi chi đoàn và nghiệp vụ được phân quyền, dữ liệu được đồng bộ trực tiếp trên mọi trình duyệt và thiết bị.
                 </p>
               </div>
 
@@ -107,19 +160,19 @@ export default function LoginPage({
             </div>
           </div>
 
-          {/* Right Login Panel */}
+          {/* Right Login Form Panel */}
           <div className="lg:col-span-6 p-7 sm:p-10 flex flex-col justify-center space-y-6">
             <div>
               <h2 className="text-2xl font-extrabold text-slate-900">
                 Đăng nhập hệ thống
               </h2>
               <p className="text-xs sm:text-sm text-slate-500 mt-1">
-                Sử dụng tài khoản Google đã được cấp quyền để truy cập và đồng bộ dữ liệu trên mọi trình duyệt.
+                Nhập tài khoản và mật khẩu được cấp để bắt đầu làm việc.
               </p>
             </div>
 
             {displayError && (
-              <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-start gap-2">
+              <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-start gap-2 leading-relaxed">
                 <AlertTriangle className="w-4 h-4 flex-shrink-0 mt-0.5" />
                 <span>{displayError}</span>
               </div>
@@ -131,10 +184,10 @@ export default function LoginPage({
                   <ShieldAlert className="w-5 h-5 text-amber-600 flex-shrink-0 mt-0.5" />
                   <div className="space-y-1 text-xs text-amber-900 leading-relaxed">
                     <p className="font-extrabold text-sm">
-                      Tài khoản chưa được cấp quyền truy cập
+                      Tài khoản đang bị tạm khóa hoặc chưa được phân quyền
                     </p>
                     <p>
-                      Email <strong className="font-mono">{unauthorizedEmail}</strong> chưa được Admin gán vào chi đoàn nào. Vui lòng liên hệ Quản trị viên để thêm email này trong mục <strong>Quản lý tài khoản</strong>.
+                      Tài khoản <strong className="font-mono">{displayUnauthorizedUsername}</strong> hiện chưa được cấp quyền truy cập chi đoàn. Vui lòng liên hệ Quản trị viên (Admin).
                     </p>
                   </div>
                 </div>
@@ -144,55 +197,74 @@ export default function LoginPage({
                   className="w-full bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 font-bold text-xs py-2.5 px-4 rounded-xl transition-colors flex items-center justify-center gap-2 cursor-pointer"
                 >
                   <LogOut className="w-4 h-4" />
-                  <span>Đăng xuất / Chọn tài khoản Google khác</span>
+                  <span>Đăng xuất để đổi tài khoản</span>
                 </button>
               </div>
             ) : (
-              <div className="space-y-4">
+              <form onSubmit={handleSubmit} className="space-y-4">
+                <div>
+                  <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1.5">
+                    Tài khoản (Tên đăng nhập)
+                  </label>
+                  <div className="relative">
+                    <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={username}
+                      onChange={(e) => {
+                        setUsername(e.target.value);
+                        if (error) setError('');
+                      }}
+                      placeholder="vd: admin hoặc bt_thon_thanhlam"
+                      autoComplete="username"
+                      className="w-full bg-slate-50 border border-slate-200 focus:border-indigo-500 focus:bg-white rounded-xl pl-10 pr-4 py-3 text-sm text-slate-800 outline-none transition-all"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1.5">
+                    Mật khẩu
+                  </label>
+                  <div className="relative">
+                    <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type={showPassword ? 'text' : 'password'}
+                      value={password}
+                      onChange={(e) => {
+                        setPassword(e.target.value);
+                        if (error) setError('');
+                      }}
+                      placeholder="Nhập mật khẩu"
+                      autoComplete="current-password"
+                      className="w-full bg-slate-50 border border-slate-200 focus:border-indigo-500 focus:bg-white rounded-xl pl-10 pr-11 py-3 text-sm text-slate-800 outline-none transition-all"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                      aria-label={showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                    >
+                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+
                 <button
-                  type="button"
+                  type="submit"
                   disabled={isSubmitting || isLoadingAuth}
-                  onClick={handleGoogleSignIn}
-                  className="w-full bg-indigo-600 hover:bg-indigo-700 disabled:bg-indigo-400 text-white font-bold text-sm py-3.5 px-5 rounded-xl shadow-md transition-all flex items-center justify-center gap-3 cursor-pointer"
+                  className="w-full bg-indigo-600 hover:bg-indigo-700 disabled:bg-indigo-400 text-white font-bold text-sm py-3 rounded-xl shadow-md transition-all flex items-center justify-center gap-2 cursor-pointer"
                 >
-                  <svg
-                    className="w-5 h-5 bg-white rounded-full p-0.5 flex-shrink-0"
-                    viewBox="0 0 24 24"
-                    aria-hidden="true"
-                  >
-                    <path
-                      fill="#4285F4"
-                      d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z"
-                    />
-                    <path
-                      fill="#34A853"
-                      d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24z"
-                    />
-                    <path
-                      fill="#FBBC05"
-                      d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14z"
-                    />
-                    <path
-                      fill="#EA4335"
-                      d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96z"
-                    />
-                  </svg>
+                  <LogIn className="w-4 h-4" />
                   <span>
                     {isLoadingAuth
-                      ? 'Đang kiểm tra phiên đăng nhập...'
+                      ? 'Đang kiểm tra phiên...'
                       : isSubmitting
-                        ? 'Đang kết nối Google...'
-                        : 'Đăng nhập bằng Google'}
+                        ? 'Đang đăng nhập...'
+                        : 'Đăng nhập'}
                   </span>
                 </button>
-
-                <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 flex items-start gap-2.5 text-xs text-slate-600 leading-relaxed">
-                  <Cloud className="w-4 h-4 text-indigo-600 flex-shrink-0 mt-0.5" />
-                  <span>
-                    Quản trị viên (Admin) và các Bí thư Chi đoàn đã được gán email Google có thể đăng nhập từ bất kỳ trình duyệt hoặc điện thoại nào — toàn bộ dữ liệu luôn được giữ nguyên và đồng bộ tự động.
-                  </span>
-                </div>
-              </div>
+              </form>
             )}
           </div>
         </div>

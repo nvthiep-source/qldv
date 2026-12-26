@@ -16,6 +16,10 @@ import {
   matchesPhoneSearch,
 } from '../utils/phone';
 import {
+  provisionOfficerAuthAccount,
+  updateCurrentAuthPassword,
+} from '../utils/firebaseAuthHelpers';
+import {
   UserCog,
   Plus,
   Search,
@@ -138,7 +142,6 @@ export default function AccountManager({
   const [role, setRole] = useState<Role>('VILLAGE_OFFICER');
   const [branchId, setBranchId] = useState('');
   const [phone, setPhone] = useState('');
-  const [googleEmail, setGoogleEmail] = useState('');
   const [isActive, setIsActive] = useState(true);
 
   // Password state (never persisted in plaintext; hashed on submit)
@@ -302,7 +305,6 @@ export default function AccountManager({
     setUsername('bt_thon_');
     setIsUsernameManuallyEdited(false);
     setPhone('');
-    setGoogleEmail('');
     setIsActive(true);
     resetPasswordFields();
     setFormError('');
@@ -323,7 +325,6 @@ export default function AccountManager({
     setRole(user.role);
     setBranchId(user.branchId || '');
     setPhone(formatPhoneNumber(user.phone || ''));
-    setGoogleEmail(user.googleEmail || '');
     setIsActive(user.isActive !== false);
     resetPasswordFields();
     setFormError('');
@@ -495,12 +496,6 @@ export default function AccountManager({
     setIsSubmitting(true);
     try {
       const scope = getScopeForRole(role);
-      const trimmedGoogleEmail = googleEmail.trim().toLowerCase();
-      if (trimmedGoogleEmail && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(trimmedGoogleEmail)) {
-        setFormError('Email Google cấp quyền không đúng định dạng.');
-        setIsSubmitting(false);
-        return;
-      }
       const basePayload = {
         fullName: trimmedName,
         username: cleanUsername,
@@ -508,17 +503,27 @@ export default function AccountManager({
         scope,
         branchId: role === 'ADMIN' ? undefined : branchId || undefined,
         phone: phone.trim() ? formatPhoneNumber(phone) : undefined,
-        googleEmail: trimmedGoogleEmail || undefined,
         isActive,
       };
 
       const resolvedDefaultPassword = getDefaultPasswordForUsername(cleanUsername);
 
       if (editingUser) {
+        const nextRawPassword = usingDefaultResetPassword
+          ? resolvedDefaultPassword
+          : resetNewPassword;
+
+        if (isResettingPassword && editingUser.id === currentUser.id) {
+          const pwRes = await updateCurrentAuthPassword(nextRawPassword);
+          if (pwRes.ok === false) {
+            setFormError(pwRes.message);
+            setIsSubmitting(false);
+            return;
+          }
+        }
+
         const updatedPasswordMeta = isResettingPassword
-          ? await hashPassword(
-              usingDefaultResetPassword ? resolvedDefaultPassword : resetNewPassword
-            )
+          ? await hashPassword(nextRawPassword)
           : {
               passwordHash: editingUser.passwordHash,
               passwordSalt: editingUser.passwordSalt,
@@ -534,30 +539,50 @@ export default function AccountManager({
         showNotice(
           'success',
           isResettingPassword
-            ? usingDefaultResetPassword
-              ? `Đã reset mật khẩu cho "${trimmedName}" về mặc định (${resolvedDefaultPassword}).`
-              : `Đã cập nhật tài khoản và reset mật khẩu cho "${trimmedName}".`
+            ? editingUser.id === currentUser.id
+              ? `Đã cập nhật mật khẩu đăng nhập mới cho "${trimmedName}".`
+              : `Đã cập nhật hồ sơ "${trimmedName}". Lưu ý: mật khẩu đăng nhập Firebase của tài khoản khác không thể ghi đè từ trình duyệt; nếu quên mật khẩu hãy tạo tên tài khoản mới.`
             : `Đã cập nhật tài khoản "${trimmedName}".`
         );
       } else {
-        const passwordMeta = await hashPassword(
-          usingDefaultCreatePassword ? resolvedDefaultPassword : password
+        const rawCreatePassword = usingDefaultCreatePassword
+          ? resolvedDefaultPassword
+          : password;
+
+        const prov = await provisionOfficerAuthAccount(
+          cleanUsername,
+          rawCreatePassword
         );
+        if (prov.ok === false && !prov.alreadyExists) {
+          setFormError(prov.message);
+          setIsSubmitting(false);
+          return;
+        }
+
+        const passwordMeta = await hashPassword(rawCreatePassword);
         onAddUser({
           ...basePayload,
           ...passwordMeta,
         });
-        showNotice(
-          'success',
-          usingDefaultCreatePassword
-            ? `Đã tạo tài khoản "${trimmedName}" với mật khẩu mặc định ${resolvedDefaultPassword}.`
-            : `Đã tạo tài khoản "${trimmedName}" (${getRoleLabel(role)}).`
-        );
+
+        if (prov.ok === false && prov.alreadyExists) {
+          showNotice(
+            'success',
+            `Đã cấp lại quyền chi đoàn cho "${cleanUsername}" (mật khẩu giữ theo tài khoản đã tạo trên hệ thống).`
+          );
+        } else {
+          showNotice(
+            'success',
+            usingDefaultCreatePassword
+              ? `Đã tạo tài khoản "${trimmedName}" (${cleanUsername}) với mật khẩu mặc định ${resolvedDefaultPassword}.`
+              : `Đã tạo tài khoản "${trimmedName}" (${cleanUsername}).`
+          );
+        }
       }
 
       setIsModalOpen(false);
     } catch {
-      setFormError('Không thể mã hóa mật khẩu. Vui lòng thử lại.');
+      setFormError('Không thể tạo/cập nhật tài khoản lúc này. Vui lòng thử lại.');
     } finally {
       setIsSubmitting(false);
     }
@@ -856,11 +881,6 @@ export default function AccountManager({
                             <span className="inline-flex items-center gap-1 font-mono">
                               <Phone className="w-3 h-3" />
                               {formatPhoneNumber(user.phone)}
-                            </span>
-                          )}
-                          {user.googleEmail && (
-                            <span className="text-indigo-600 font-medium">
-                              {user.googleEmail}
                             </span>
                           )}
                         </div>
@@ -1300,25 +1320,6 @@ export default function AccountManager({
                     Đủ 10 số, tự định dạng <span className="font-mono">0xxx.xxx.xxx</span>
                   </p>
                 </div>
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1.5">
-                  Email Google đăng nhập (Đồng bộ đám mây)
-                </label>
-                <input
-                  type="email"
-                  value={googleEmail}
-                  onChange={(e) => {
-                    setGoogleEmail(e.target.value);
-                    if (formError) setFormError('');
-                  }}
-                  placeholder="vd: bithu.thanhlam@gmail.com"
-                  className="w-full bg-slate-50 border border-slate-200 focus:border-indigo-500 focus:bg-white rounded-xl px-3.5 py-2.5 text-xs text-slate-800 outline-none"
-                />
-                <p className="text-[10px] text-slate-400 mt-1">
-                  Nhập Gmail của Bí thư phụ trách để họ đăng nhập trực tiếp trên mọi trình duyệt và chỉ xem đúng chi đoàn được giao.
-                </p>
               </div>
 
               {/* Password section for CREATE */}

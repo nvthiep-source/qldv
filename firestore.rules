@@ -29,8 +29,7 @@ service cloud.firestore {
       return isSignedIn() &&
         request.auth.token.email is string &&
         request.auth.token.email.size() >= 3 &&
-        request.auth.token.email.size() <= 160 &&
-        request.auth.token.email_verified == true;
+        request.auth.token.email.size() <= 160;
     }
 
     function currentEmail() {
@@ -42,7 +41,10 @@ service cloud.firestore {
     }
 
     function isBootstrapAdmin() {
-      return isVerifiedUser() && currentEmail() == 'thiep.atb@gmail.com';
+      return isVerifiedUser() && (
+        currentEmail() == 'admin@qldv-trungkenh.local' ||
+        (request.auth.token.email_verified == true && currentEmail() == 'thiep.atb@gmail.com')
+      );
     }
 
     function isAdmin() {

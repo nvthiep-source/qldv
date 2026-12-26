@@ -156,7 +156,7 @@ export default function DataBackupModal({
           <div className="p-3.5 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-900 text-xs leading-relaxed flex gap-2.5">
             <Cloud className="w-4 h-4 text-indigo-600 flex-shrink-0 mt-0.5" />
             <div>
-              Dữ liệu hiện được lưu và <strong>đồng bộ tự động trên Firebase Firestore</strong>. Mở ứng dụng trên bất kỳ trình duyệt hay thiết bị nào và đăng nhập Google đều thấy đúng dữ liệu này. Bạn vẫn có thể tải file sao lưu JSON để lưu trữ dự phòng hoặc nạp dữ liệu cũ lên đám mây.
+              Dữ liệu hiện được lưu và <strong>đồng bộ tự động trên Firebase Firestore</strong>. Mở ứng dụng trên bất kỳ trình duyệt hay thiết bị nào và đăng nhập bằng tài khoản đã cấp đều thấy đúng dữ liệu này. Bạn vẫn có thể tải file sao lưu JSON để lưu trữ dự phòng hoặc nạp dữ liệu cũ lên đám mây.
             </div>
           </div>
 

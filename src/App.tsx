@@ -856,7 +856,7 @@ export default function App() {
     const prevUser = users.find((u) => u.id === updatedUser.id);
     setUsers((prev) => prev.map((u) => (u.id === updatedUser.id ? updatedUser : u)));
     runCloudOp(
-      saveUserToCloud(updatedUser, prevUser?.googleEmail),
+      saveUserToCloud(updatedUser, prevUser?.username),
       'Không thể cập nhật tài khoản lên đám mây.'
     );
     if (
@@ -1083,7 +1083,7 @@ export default function App() {
                 <div className="px-4 py-2.5 border-b border-slate-100 bg-slate-50/70">
                   <p className="text-xs font-extrabold text-slate-800 truncate">{currentUser.fullName}</p>
                   <p className="text-[11px] text-slate-500 truncate">
-                    {firebaseUser.email || `@${currentUser.username}`}
+                    @{currentUser.username}
                   </p>
                 </div>
 

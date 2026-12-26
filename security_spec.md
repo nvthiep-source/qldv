@@ -2,9 +2,9 @@
 
 ## 1. Data Invariants
 1. Default-deny catch-all at root (`match /{document=**} { allow read, write: if false; }`).
-2. All authenticated writes require `request.auth != null && request.auth.token.email_verified == true`.
-3. Bootstrap admin is strictly `thiep.atb@gmail.com` with `email_verified == true`. Additional admins require an `/admins/{uid}` document created by an existing admin.
-4. Non-admin officers require an active `/accessGrants/{emailKey}` entry created by an admin, mapping their normalized verified email to a `userId`, `role` (`SCHOOL_OFFICER` or `VILLAGE_OFFICER`), `scope`, and optional `branchId`.
+2. All authenticated writes require `request.auth != null` with a Firebase Auth issued account (`<username>@qldv-trungkenh.local`) or verified backup admin (`thiep.atb@gmail.com`).
+3. Bootstrap admin is `admin@qldv-trungkenh.local` (issued Admin account) and verified backup `thiep.atb@gmail.com`. Additional admins require an `/admins/{uid}` document created by an existing admin.
+4. Non-admin officers require an active `/accessGrants/{emailKey}` entry created by an admin, mapping their issued account email (`<username>@qldv-trungkenh.local`) to a `userId`, `role` (`SCHOOL_OFFICER` or `VILLAGE_OFFICER`), `scope`, and optional `branchId`.
 5. Officers can only read/write `members`, `fees`, `transfers`, and `evaluations` matching their assigned `branchId` (when set) or `branchScope` (when `branchId == ''`).
 6. Branch creation/update/deletion, member deletion, user management, and access grant management are strictly Admin-only.
 7. `/users/{userId}` PII is readable only by Admin or the linked officer themselves (`myGrant().userId == userId`). Shared stamps/signatures live in non-PII `/signingAssets/{assetId}`.

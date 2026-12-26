@@ -8,6 +8,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import {
+  BOOTSTRAP_ADMIN_AUTH_EMAIL,
   BOOTSTRAP_ADMIN_EMAIL,
   db,
   handleFirestoreError,
@@ -25,6 +26,7 @@ import {
   SystemUser,
 } from '../types';
 import { AppBackupData } from './dataBackup';
+import { usernameToAuthEmail } from './firebaseAuthHelpers';
 
 const MAX_IMAGE_DATA_URL = 350000;
 const ID_REGEX = /^[a-zA-Z0-9_\-]+$/;
@@ -339,11 +341,14 @@ export async function resolveCloudAuthProfile(
   email: string | null,
   emailVerified: boolean
 ): Promise<CloudAuthProfile> {
-  if (!email || !emailVerified) {
+  if (!email) {
     return { authorized: false, isAdmin: false, role: 'VILLAGE_OFFICER' };
   }
   const norm = normalizeEmail(email);
-  if (norm === BOOTSTRAP_ADMIN_EMAIL) {
+  if (
+    norm === BOOTSTRAP_ADMIN_AUTH_EMAIL ||
+    (emailVerified && norm === BOOTSTRAP_ADMIN_EMAIL)
+  ) {
     return {
       authorized: true,
       isAdmin: true,
@@ -597,27 +602,27 @@ export async function syncSigningAsset(user: SystemUser): Promise<void> {
 
 export async function saveUserToCloud(
   user: SystemUser,
-  previousGoogleEmail?: string
+  previousUsername?: string
 ): Promise<void> {
   const id = sanitizeId(user.id);
   try {
     await setDoc(doc(db, 'users', id), serializeUser({ ...user, id }));
 
-    const prevNorm = previousGoogleEmail ? normalizeEmail(previousGoogleEmail) : '';
-    const nextNorm = user.googleEmail ? normalizeEmail(user.googleEmail) : '';
+    const prevEmail = previousUsername ? usernameToAuthEmail(previousUsername) : '';
+    const nextEmail = usernameToAuthEmail(user.username);
 
-    if (prevNorm && prevNorm !== nextNorm && isValidEmail(prevNorm)) {
-      const prevKey = emailToKey(prevNorm);
+    if (prevEmail && prevEmail !== nextEmail && isValidEmail(prevEmail)) {
+      const prevKey = emailToKey(prevEmail);
       if (isValidFirestoreId(prevKey)) {
         await deleteDoc(doc(db, 'accessGrants', prevKey));
       }
     }
 
-    if (nextNorm && isValidEmail(nextNorm) && user.role !== 'ADMIN') {
-      const nextKey = emailToKey(nextNorm);
+    if (nextEmail && isValidEmail(nextEmail) && user.role !== 'ADMIN') {
+      const nextKey = emailToKey(nextEmail);
       if (isValidFirestoreId(nextKey)) {
         await setDoc(doc(db, 'accessGrants', nextKey), {
-          email: nextNorm,
+          email: nextEmail,
           userId: id,
           role: user.role,
           scope:
@@ -639,8 +644,9 @@ export async function deleteUserFromCloud(user: SystemUser): Promise<void> {
   const id = sanitizeId(user.id);
   try {
     await deleteDoc(doc(db, 'users', id));
-    if (user.googleEmail && isValidEmail(user.googleEmail)) {
-      const key = emailToKey(user.googleEmail);
+    const authEmail = usernameToAuthEmail(user.username);
+    if (isValidEmail(authEmail)) {
+      const key = emailToKey(authEmail);
       if (isValidFirestoreId(key)) {
         await deleteDoc(doc(db, 'accessGrants', key));
       }
@@ -749,23 +755,26 @@ export async function restoreBackupToCloud(backup: AppBackupData): Promise<void>
       id,
       data: serializeUser({ ...u, id }),
     });
-    if (u.googleEmail && isValidEmail(u.googleEmail) && u.role !== 'ADMIN') {
-      const key = emailToKey(u.googleEmail);
-      if (isValidFirestoreId(key)) {
-        ops.push({
-          path: 'accessGrants',
-          id: key,
-          data: {
-            email: normalizeEmail(u.googleEmail),
-            userId: id,
-            role: u.role,
-            scope:
-              u.scope === 'SCHOOL' || u.scope === 'VILLAGE' ? u.scope : '',
-            branchId: clampStr(u.branchId, 128),
-            isActive: u.isActive !== false,
-            updatedAt: serverTimestamp(),
-          },
-        });
+    if (u.role !== 'ADMIN') {
+      const authEmail = usernameToAuthEmail(u.username);
+      if (isValidEmail(authEmail)) {
+        const key = emailToKey(authEmail);
+        if (isValidFirestoreId(key)) {
+          ops.push({
+            path: 'accessGrants',
+            id: key,
+            data: {
+              email: authEmail,
+              userId: id,
+              role: u.role,
+              scope:
+                u.scope === 'SCHOOL' || u.scope === 'VILLAGE' ? u.scope : '',
+              branchId: clampStr(u.branchId, 128),
+              isActive: u.isActive !== false,
+              updatedAt: serverTimestamp(),
+            },
+          });
+        }
       }
     }
   }
