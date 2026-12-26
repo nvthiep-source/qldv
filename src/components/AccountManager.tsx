@@ -11,6 +11,10 @@ import {
   hashPassword,
 } from '../utils/passwordHash';
 import {
+  provisionOfficerAuthAccount,
+  updateCurrentAuthPassword,
+} from '../utils/firebaseAuthHelpers';
+import {
   formatPhoneNumber,
   getPhoneValidationError,
   matchesPhoneSearch,
@@ -473,6 +477,13 @@ export default function AccountManager({
       }
     }
 
+    if (editingUser && editingUser.id === 'u-1') {
+      if (cleanUsername !== 'admin' || role !== 'ADMIN' || !isActive) {
+        setFormError('Tài khoản Admin gốc (u-1) luôn giữ tên đăng nhập "admin", quyền Admin và trạng thái hoạt động.');
+        return;
+      }
+    }
+
     if (
       editingUser &&
       editingUser.role === 'ADMIN' &&
@@ -491,24 +502,41 @@ export default function AccountManager({
 
     setIsSubmitting(true);
     try {
-      const scope = getScopeForRole(role);
+      const effectiveRole: Role = editingUser?.id === 'u-1' ? 'ADMIN' : role;
+      const effectiveUsername = editingUser?.id === 'u-1' ? 'admin' : cleanUsername;
+      const effectiveIsActive = editingUser?.id === 'u-1' ? true : isActive;
       const basePayload = {
         fullName: trimmedName,
-        username: cleanUsername,
-        role,
-        scope,
-        branchId: role === 'ADMIN' ? undefined : branchId || undefined,
+        username: effectiveUsername,
+        role: effectiveRole,
+        scope: getScopeForRole(effectiveRole),
+        branchId: effectiveRole === 'ADMIN' ? undefined : branchId || undefined,
         phone: phone.trim() ? formatPhoneNumber(phone) : undefined,
-        isActive,
+        isActive: effectiveIsActive,
       };
 
-      const resolvedDefaultPassword = getDefaultPasswordForUsername(cleanUsername);
+      const resolvedDefaultPassword = getDefaultPasswordForUsername(effectiveUsername);
 
       if (editingUser) {
+        const nextRawPassword = usingDefaultResetPassword
+          ? resolvedDefaultPassword
+          : resetNewPassword;
+
+        let editingOtherPasswordNotice = false;
+        if (isResettingPassword) {
+          if (editingUser.id === currentUser.id) {
+            const pwRes = await updateCurrentAuthPassword(nextRawPassword);
+            if ('message' in pwRes) {
+              setFormError(pwRes.message);
+              return;
+            }
+          } else {
+            editingOtherPasswordNotice = true;
+          }
+        }
+
         const updatedPasswordMeta = isResettingPassword
-          ? await hashPassword(
-              usingDefaultResetPassword ? resolvedDefaultPassword : resetNewPassword
-            )
+          ? await hashPassword(nextRawPassword)
           : {
               passwordHash: editingUser.passwordHash,
               passwordSalt: editingUser.passwordSalt,
@@ -521,33 +549,60 @@ export default function AccountManager({
           ...updatedPasswordMeta,
         });
 
-        showNotice(
-          'success',
-          isResettingPassword
-            ? usingDefaultResetPassword
-              ? `Đã reset mật khẩu cho "${trimmedName}" về mặc định (${resolvedDefaultPassword}).`
-              : `Đã cập nhật tài khoản và reset mật khẩu cho "${trimmedName}".`
-            : `Đã cập nhật tài khoản "${trimmedName}".`
-        );
+        if (editingOtherPasswordNotice) {
+          showNotice(
+            'success',
+            `Đã cập nhật hồ sơ "${trimmedName}". Lưu ý: mật khẩu đăng nhập Firebase của tài khoản khác không thể ghi đè trực tiếp từ trình duyệt — nếu cán bộ quên mật khẩu, hãy khóa/xóa tài khoản cũ và tạo tên đăng nhập mới.`
+          );
+        } else {
+          showNotice(
+            'success',
+            isResettingPassword
+              ? usingDefaultResetPassword
+                ? `Đã đổi mật khẩu cho "${trimmedName}" về mặc định (${resolvedDefaultPassword}).`
+                : `Đã cập nhật tài khoản và đổi mật khẩu cho "${trimmedName}".`
+              : `Đã cập nhật tài khoản "${trimmedName}".`
+          );
+        }
       } else {
-        const passwordMeta = await hashPassword(
-          usingDefaultCreatePassword ? resolvedDefaultPassword : password
+        const rawCreatePassword = usingDefaultCreatePassword
+          ? resolvedDefaultPassword
+          : password;
+
+        const prov = await provisionOfficerAuthAccount(
+          effectiveUsername,
+          rawCreatePassword
         );
+        const provAlreadyExists = 'alreadyExists' in prov && Boolean(prov.alreadyExists);
+        if ('message' in prov && !provAlreadyExists) {
+          setFormError(prov.message);
+          return;
+        }
+
+        const passwordMeta = await hashPassword(rawCreatePassword);
         onAddUser({
           ...basePayload,
           ...passwordMeta,
         });
-        showNotice(
-          'success',
-          usingDefaultCreatePassword
-            ? `Đã tạo tài khoản "${trimmedName}" với mật khẩu mặc định ${resolvedDefaultPassword}.`
-            : `Đã tạo tài khoản "${trimmedName}" (${getRoleLabel(role)}).`
-        );
+
+        if (provAlreadyExists) {
+          showNotice(
+            'success',
+            `Đã lưu phân quyền cho "${trimmedName}" (tài khoản "${effectiveUsername}" đã tồn tại trên Firebase Auth nên giữ nguyên mật khẩu cũ).`
+          );
+        } else {
+          showNotice(
+            'success',
+            usingDefaultCreatePassword
+              ? `Đã tạo tài khoản "${trimmedName}" (${effectiveUsername}) với mật khẩu mặc định ${resolvedDefaultPassword}.`
+              : `Đã tạo tài khoản "${trimmedName}" (${getRoleLabel(effectiveRole)}).`
+          );
+        }
       }
 
       setIsModalOpen(false);
     } catch {
-      setFormError('Không thể mã hóa mật khẩu. Vui lòng thử lại.');
+      setFormError('Không thể lưu tài khoản lúc này. Vui lòng thử lại.');
     } finally {
       setIsSubmitting(false);
     }
@@ -555,6 +610,11 @@ export default function AccountManager({
 
   const confirmDelete = () => {
     if (!pendingDelete) return;
+    if (pendingDelete.id === 'u-1') {
+      showNotice('error', 'Không thể xóa tài khoản Admin gốc của hệ thống.');
+      setPendingDelete(null);
+      return;
+    }
     if (pendingDelete.id === currentUser.id) {
       showNotice('error', 'Không thể xóa tài khoản đang đăng nhập.');
       setPendingDelete(null);
@@ -967,16 +1027,18 @@ export default function AccountManager({
                           <button
                             type="button"
                             onClick={() => setPendingDelete(user)}
-                            disabled={isCurrent || isOnlyAdmin}
+                            disabled={user.id === 'u-1' || isCurrent || isOnlyAdmin}
                             title={
-                              isCurrent
-                                ? 'Không thể xóa tài khoản đang dùng'
-                                : isOnlyAdmin
-                                  ? 'Phải giữ lại ít nhất 1 Admin'
-                                  : 'Xóa tài khoản'
+                              user.id === 'u-1'
+                                ? 'Không thể xóa tài khoản Admin gốc'
+                                : isCurrent
+                                  ? 'Không thể xóa tài khoản đang dùng'
+                                  : isOnlyAdmin
+                                    ? 'Phải giữ lại ít nhất 1 Admin'
+                                    : 'Xóa tài khoản'
                             }
                             className={`p-1.5 rounded-lg border transition-all ${
-                              isCurrent || isOnlyAdmin
+                              user.id === 'u-1' || isCurrent || isOnlyAdmin
                                 ? 'border-slate-100 text-slate-300 cursor-not-allowed'
                                 : 'border-slate-200 text-slate-600 hover:text-rose-600 hover:border-rose-300 hover:bg-rose-50 cursor-pointer'
                             }`}
@@ -1253,13 +1315,14 @@ export default function AccountManager({
                   <input
                     type="text"
                     value={username}
+                    disabled={editingUser?.id === 'u-1'}
                     onChange={(e) => {
                       setUsername(normalizeUsername(e.target.value));
                       setIsUsernameManuallyEdited(true);
                       if (formError) setFormError('');
                     }}
                     placeholder="vd: bt_thon_thanhlam"
-                    className="w-full bg-slate-50 border border-slate-200 focus:border-indigo-500 focus:bg-white rounded-xl px-3.5 py-2.5 text-xs font-mono text-slate-800 outline-none"
+                    className="w-full bg-slate-50 border border-slate-200 focus:border-indigo-500 focus:bg-white disabled:bg-slate-100 disabled:text-slate-500 rounded-xl px-3.5 py-2.5 text-xs font-mono text-slate-800 outline-none"
                   />
                   <p className="text-[10px] text-slate-400 mt-1">
                     Mặc định theo phân quyền: <span className="font-mono">bt_thon_</span> + tên thôn (VD: <span className="font-mono">bt_thon_thanhlam</span>)
@@ -1522,8 +1585,9 @@ export default function AccountManager({
                   </label>
                   <select
                     value={role}
+                    disabled={editingUser?.id === 'u-1'}
                     onChange={(e) => handleRoleChange(e.target.value as Role)}
-                    className="w-full bg-slate-50 border border-slate-200 focus:border-indigo-500 focus:bg-white rounded-xl px-3 py-2.5 text-xs font-semibold text-slate-800 outline-none"
+                    className="w-full bg-slate-50 border border-slate-200 focus:border-indigo-500 focus:bg-white disabled:bg-slate-100 disabled:text-slate-500 rounded-xl px-3 py-2.5 text-xs font-semibold text-slate-800 outline-none"
                   >
                     <option value="ADMIN">Quản trị viên (Admin)</option>
                     <option value="SCHOOL_OFFICER">Bí thư đoàn trường</option>
@@ -1537,8 +1601,9 @@ export default function AccountManager({
                   </label>
                   <select
                     value={isActive ? 'ACTIVE' : 'LOCKED'}
+                    disabled={editingUser?.id === 'u-1'}
                     onChange={(e) => setIsActive(e.target.value === 'ACTIVE')}
-                    className="w-full bg-slate-50 border border-slate-200 focus:border-indigo-500 focus:bg-white rounded-xl px-3 py-2.5 text-xs font-semibold text-slate-800 outline-none"
+                    className="w-full bg-slate-50 border border-slate-200 focus:border-indigo-500 focus:bg-white disabled:bg-slate-100 disabled:text-slate-500 rounded-xl px-3 py-2.5 text-xs font-semibold text-slate-800 outline-none"
                   >
                     <option value="ACTIVE">Đang hoạt động</option>
                     <option value="LOCKED">Tạm khóa</option>

@@ -1,0 +1,493 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() &&
+        request.auth.token.email is string &&
+        request.auth.token.email.size() >= 3 &&
+        request.auth.token.email.size() <= 160;
+    }
+
+    function currentEmail() {
+      return request.auth.token.email.lower();
+    }
+
+    function currentEmailKey() {
+      return currentEmail().replace('@', '_at_').replace('\\.', '_dot_').replace('\\+', '_plus_');
+    }
+
+    function isBootstrapAdmin() {
+      return isVerifiedUser() && (
+        currentEmail() == 'admin@qldv-trungkenh.local' ||
+        (request.auth.token.email_verified == true && currentEmail() == 'thiep.atb@gmail.com')
+      );
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin() || (
+        isVerifiedUser() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function hasGrant() {
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/accessGrants/$(currentEmailKey()));
+    }
+
+    function myGrant() {
+      return get(/databases/$(database)/documents/accessGrants/$(currentEmailKey())).data;
+    }
+
+    function isAuthorizedOfficer() {
+      return hasGrant() &&
+        myGrant().isActive == true &&
+        (myGrant().role == 'SCHOOL_OFFICER' || myGrant().role == 'VILLAGE_OFFICER');
+    }
+
+    function isOfficerMatch(branchId, branchScope) {
+      return isAuthorizedOfficer() && (
+        (myGrant().branchId != '' && branchId == myGrant().branchId) ||
+        (myGrant().branchId == '' && myGrant().scope != '' && branchScope == myGrant().scope)
+      );
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptionalBool(data, key) {
+      return !(key in data) || (data[key] is bool);
+    }
+
+    function isValidRole(role) {
+      return role in ['ADMIN', 'SCHOOL_OFFICER', 'VILLAGE_OFFICER'];
+    }
+
+    function isValidScope(scope) {
+      return scope in ['SCHOOL', 'VILLAGE', ''];
+    }
+
+    // --- Validation Blueprints ---
+    function isValidAdminEntry(data, targetUid) {
+      return data.keys().hasAll(['uid', 'email', 'grantedBy', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'grantedBy', 'createdAt']) &&
+        data.uid is string && data.uid == targetUid && isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$') &&
+        data.grantedBy is string && data.grantedBy.size() >= 1 && data.grantedBy.size() <= 128 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAccessGrant(data) {
+      return data.keys().hasAll(['email', 'userId', 'role', 'scope', 'branchId', 'isActive', 'updatedAt']) &&
+        data.keys().hasOnly(['email', 'userId', 'role', 'scope', 'branchId', 'isActive', 'updatedAt']) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$') &&
+        data.userId is string && isValidId(data.userId) &&
+        isValidRole(data.role) &&
+        isValidScope(data.scope) &&
+        data.branchId is string && data.branchId.size() <= 128 &&
+        data.isActive is bool &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidSystemUser(data, userId) {
+      return data.keys().hasAll(['id', 'username', 'fullName', 'role', 'isActive', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id', 'username', 'fullName', 'role', 'scope', 'branchId', 'phone',
+          'isActive', 'passwordHash', 'passwordSalt', 'passwordUpdatedAt',
+          'signatureImage', 'signatureTitle', 'signatureName',
+          'stampImage', 'stampLabel', 'updatedAt'
+        ]) &&
+        data.id is string && data.id == userId && isValidId(data.id) &&
+        data.username is string && data.username.size() >= 1 && data.username.size() <= 100 &&
+        data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 160 &&
+        isValidRole(data.role) &&
+        (!('scope' in data) || isValidScope(data.scope)) &&
+        isOptionalString(data, 'branchId', 128) &&
+        isOptionalString(data, 'phone', 40) &&
+        data.isActive is bool &&
+        isOptionalString(data, 'passwordHash', 128) &&
+        isOptionalString(data, 'passwordSalt', 128) &&
+        isOptionalString(data, 'passwordUpdatedAt', 64) &&
+        isOptionalString(data, 'signatureImage', 350000) &&
+        isOptionalString(data, 'signatureTitle', 160) &&
+        isOptionalString(data, 'signatureName', 160) &&
+        isOptionalString(data, 'stampImage', 350000) &&
+        isOptionalString(data, 'stampLabel', 160) &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidSigningAsset(data, assetId) {
+      return data.keys().hasAll(['id', 'userId', 'assetType', 'role', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'userId', 'assetType', 'role', 'image', 'label', 'signerName', 'signerTitle', 'updatedAt']) &&
+        data.id is string && data.id == assetId && isValidId(data.id) &&
+        data.userId is string && isValidId(data.userId) &&
+        data.assetType in ['stamp', 'signature'] &&
+        isValidRole(data.role) &&
+        isOptionalString(data, 'image', 350000) &&
+        isOptionalString(data, 'label', 160) &&
+        isOptionalString(data, 'signerName', 160) &&
+        isOptionalString(data, 'signerTitle', 160) &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidBranch(data, branchId) {
+      return data.keys().hasAll(['id', 'name', 'leader', 'contactPhone', 'scope', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'leader', 'contactPhone', 'description', 'scope', 'updatedAt']) &&
+        data.id is string && data.id == branchId && isValidId(data.id) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
+        data.leader is string && data.leader.size() <= 160 &&
+        data.contactPhone is string && data.contactPhone.size() <= 40 &&
+        isOptionalString(data, 'description', 1000) &&
+        isValidScope(data.scope) &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidMember(data, memberId) {
+      return data.keys().hasAll([
+          'id', 'fullName', 'gender', 'dob', 'joinDate', 'position',
+          'branchId', 'branchScope', 'phone', 'email', 'hometown',
+          'status', 'isNewMember', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'cccd', 'fullName', 'gender', 'dob', 'joinDate', 'position',
+          'branchId', 'branchScope', 'phone', 'email', 'hometown',
+          'status', 'isNewMember', 'isPartyMember', 'photoUrl', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id == memberId && isValidId(data.id) &&
+        isOptionalString(data, 'cccd', 40) &&
+        data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 160 &&
+        data.gender in ['Nam', 'Nữ'] &&
+        data.dob is string && data.dob.size() <= 20 &&
+        data.joinDate is string && data.joinDate.size() <= 20 &&
+        data.position is string && data.position.size() <= 120 &&
+        data.branchId is string && data.branchId.size() <= 128 &&
+        isValidScope(data.branchScope) &&
+        data.phone is string && data.phone.size() <= 40 &&
+        data.email is string && data.email.size() <= 160 &&
+        data.hometown is string && data.hometown.size() <= 300 &&
+        data.status in ['ACTIVE', 'TRANSFERRED', 'RETIRED'] &&
+        data.isNewMember is bool &&
+        isOptionalBool(data, 'isPartyMember') &&
+        isOptionalString(data, 'photoUrl', 350000) &&
+        data.createdAt is string && data.createdAt.size() <= 64 &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidFee(data, feeId) {
+      return data.keys().hasAll(['id', 'memberId', 'branchId', 'branchScope', 'year', 'month', 'amount', 'status', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'memberId', 'branchId', 'branchScope', 'year', 'month', 'amount', 'status', 'payDate', 'updatedAt']) &&
+        data.id is string && data.id == feeId && isValidId(data.id) &&
+        data.memberId is string && isValidId(data.memberId) &&
+        data.branchId is string && data.branchId.size() <= 128 &&
+        isValidScope(data.branchScope) &&
+        data.year is number && data.year >= 2000 && data.year <= 2100 &&
+        data.month is number && data.month >= 1 && data.month <= 12 &&
+        data.amount is number && data.amount >= 0 && data.amount <= 100000000 &&
+        data.status in ['PAID', 'UNPAID'] &&
+        isOptionalString(data, 'payDate', 20) &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidTransfer(data, transferId) {
+      return data.keys().hasAll(['id', 'memberId', 'branchId', 'branchScope', 'transferType', 'fromUnit', 'toUnit', 'transferDate', 'status', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'memberId', 'branchId', 'branchScope', 'transferType', 'fromUnit', 'toUnit', 'transferDate', 'status', 'note', 'updatedAt']) &&
+        data.id is string && data.id == transferId && isValidId(data.id) &&
+        data.memberId is string && isValidId(data.memberId) &&
+        data.branchId is string && data.branchId.size() <= 128 &&
+        isValidScope(data.branchScope) &&
+        data.transferType in ['INCOMING', 'OUTGOING'] &&
+        data.fromUnit is string && data.fromUnit.size() <= 240 &&
+        data.toUnit is string && data.toUnit.size() <= 240 &&
+        data.transferDate is string && data.transferDate.size() <= 20 &&
+        data.status in ['PENDING', 'APPROVED', 'REJECTED'] &&
+        isOptionalString(data, 'note', 2000) &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidReviewSlip(slip) {
+      return slip is map &&
+        slip.keys().hasOnly([
+          'communeUnion', 'residenceBranch', 'location', 'day', 'month', 'year',
+          'memberBranchName', 'schoolName', 'schoolYear', 'regulationIssuer',
+          'ethics', 'participation', 'proposal', 'overall', 'includeNotes',
+          'detailedComment', 'communeConfirmTitle', 'communeSecretary', 'branchSecretary',
+          'overlays', 'signedAt', 'signedBy', 'signatureContentHash', 'lastModifiedAt', 'lastModifiedBy'
+        ]) &&
+        isOptionalString(slip, 'communeUnion', 200) &&
+        isOptionalString(slip, 'residenceBranch', 200) &&
+        isOptionalString(slip, 'location', 160) &&
+        isOptionalString(slip, 'day', 16) &&
+        isOptionalString(slip, 'month', 16) &&
+        isOptionalString(slip, 'year', 16) &&
+        isOptionalString(slip, 'memberBranchName', 200) &&
+        isOptionalString(slip, 'schoolName', 200) &&
+        isOptionalString(slip, 'schoolYear', 60) &&
+        isOptionalString(slip, 'regulationIssuer', 200) &&
+        (!('ethics' in slip) || slip.ethics in ['TOT', 'KHA', 'TRUNG_BINH', 'YEU']) &&
+        (!('participation' in slip) || slip.participation in ['DAY_DU_TICH_CUC', 'DAY_DU_CHUA_TICH_CUC', 'CHUA_DAY_DU', 'KHONG_THAM_GIA']) &&
+        (!('proposal' in slip) || slip.proposal in ['BIEU_DUONG', 'KHONG_DE_NGHI', 'NHAC_NHO']) &&
+        (!('overall' in slip) || slip.overall in ['TOT', 'KHA', 'TRUNG_BINH', 'YEU']) &&
+        isOptionalBool(slip, 'includeNotes') &&
+        isOptionalString(slip, 'detailedComment', 4000) &&
+        isOptionalString(slip, 'communeConfirmTitle', 200) &&
+        isOptionalString(slip, 'communeSecretary', 160) &&
+        isOptionalString(slip, 'branchSecretary', 160) &&
+        (!('overlays' in slip) || (
+          slip.overlays is list &&
+          slip.overlays.size() <= 10 &&
+          (slip.overlays.size() == 0 || slip.overlays[0] is map)
+        )) &&
+        isOptionalString(slip, 'signedAt', 64) &&
+        isOptionalString(slip, 'signedBy', 160) &&
+        isOptionalString(slip, 'signatureContentHash', 128) &&
+        isOptionalString(slip, 'lastModifiedAt', 64) &&
+        isOptionalString(slip, 'lastModifiedBy', 160);
+    }
+
+    function isValidEvaluation(data, evalId) {
+      return data.keys().hasAll(['id', 'memberId', 'branchId', 'branchScope', 'year', 'rating', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'memberId', 'branchId', 'branchScope', 'year', 'rating', 'notes', 'reviewSlip', 'updatedAt']) &&
+        data.id is string && data.id == evalId && isValidId(data.id) &&
+        data.memberId is string && isValidId(data.memberId) &&
+        data.branchId is string && data.branchId.size() <= 128 &&
+        isValidScope(data.branchScope) &&
+        data.year is number && data.year >= 2000 && data.year <= 2100 &&
+        data.rating in ['EXCELLENT', 'GOOD', 'AVERAGE', 'WEAK'] &&
+        isOptionalString(data, 'notes', 2000) &&
+        (!('reviewSlip' in data) || isValidReviewSlip(data.reviewSlip)) &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidSettings(data) {
+      return data.keys().hasAll(['updatedAt']) &&
+        data.keys().hasOnly([
+          'communeUnion', 'residenceBranch', 'location', 'schoolName',
+          'regulationIssuer', 'communeConfirmTitle', 'communeSecretary', 'updatedAt'
+        ]) &&
+        isOptionalString(data, 'communeUnion', 200) &&
+        isOptionalString(data, 'residenceBranch', 200) &&
+        isOptionalString(data, 'location', 160) &&
+        isOptionalString(data, 'schoolName', 200) &&
+        isOptionalString(data, 'regulationIssuer', 200) &&
+        isOptionalString(data, 'communeConfirmTitle', 200) &&
+        isOptionalString(data, 'communeSecretary', 160) &&
+        data.updatedAt == request.time;
+    }
+
+    // --- Collection Rules ---
+
+    // 1. Admins
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser() && isValidId(uid) && isValidAdminEntry(incoming(), uid) &&
+        incoming().createdAt == request.time && isAdmin();
+      allow update: if false;
+      allow delete: if isValidId(uid) && isAdmin() && uid != request.auth.uid;
+    }
+
+    // 2. Access Grants (email key -> role & branch scope)
+    match /accessGrants/{emailKey} {
+      allow get: if isValidId(emailKey) && (isAdmin() || (isVerifiedUser() && emailKey == currentEmailKey()));
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser() && isValidId(emailKey) && isValidAccessGrant(incoming()) && isAdmin();
+      allow update: if isVerifiedUser() && isValidId(emailKey) && isValidAccessGrant(incoming()) && isAdmin() &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['email', 'userId', 'role', 'scope', 'branchId', 'isActive', 'updatedAt']);
+      allow delete: if isValidId(emailKey) && isAdmin();
+    }
+
+    // 3. System Users (PII isolated: Admin or self only)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isAdmin() || (isAuthorizedOfficer() && myGrant().userId == userId));
+      allow list: if isAdmin() || (isAuthorizedOfficer() && existing().id == myGrant().userId);
+      allow create: if isVerifiedUser() && isValidId(userId) && isValidSystemUser(incoming(), userId) && isAdmin();
+      allow update: if isVerifiedUser() && isValidId(userId) && isValidSystemUser(incoming(), userId) && (
+        (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+          'username', 'fullName', 'role', 'scope', 'branchId', 'phone',
+          'isActive', 'passwordHash', 'passwordSalt', 'passwordUpdatedAt',
+          'signatureImage', 'signatureTitle', 'signatureName',
+          'stampImage', 'stampLabel', 'updatedAt'
+        ])) ||
+        (isAuthorizedOfficer() && myGrant().userId == userId &&
+          incoming().role == existing().role &&
+          incoming().isActive == existing().isActive &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'signatureImage', 'signatureTitle', 'signatureName', 'updatedAt'
+          ]))
+      );
+      allow delete: if isValidId(userId) && isAdmin() && userId != 'u-1';
+    }
+
+    // 4. Signing Assets (non-PII stamps & signatures for PDF/DOCX export)
+    match /signingAssets/{assetId} {
+      allow get: if isValidId(assetId) && (isAdmin() || isAuthorizedOfficer());
+      allow list: if isAdmin() || (isAuthorizedOfficer() && existing().assetType in ['stamp', 'signature']);
+      allow create: if isVerifiedUser() && isValidId(assetId) && isValidSigningAsset(incoming(), assetId) && (
+        isAdmin() ||
+        (isAuthorizedOfficer() && incoming().userId == myGrant().userId && incoming().assetType == 'signature')
+      );
+      allow update: if isVerifiedUser() && isValidId(assetId) && isValidSigningAsset(incoming(), assetId) && (
+        (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+          'userId', 'assetType', 'role', 'image', 'label', 'signerName', 'signerTitle', 'updatedAt'
+        ])) ||
+        (isAuthorizedOfficer() && existing().userId == myGrant().userId &&
+          incoming().userId == existing().userId &&
+          incoming().assetType == 'signature' &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'image', 'label', 'signerName', 'signerTitle', 'updatedAt'
+          ]))
+      );
+      allow delete: if isValidId(assetId) && (
+        isAdmin() ||
+        (isAuthorizedOfficer() && existing().userId == myGrant().userId && existing().assetType == 'signature')
+      );
+    }
+
+    // 5. Branches (Chi đoàn)
+    match /branches/{branchId} {
+      allow get: if isValidId(branchId) && (isAdmin() || isOfficerMatch(existing().id, existing().scope));
+      allow list: if isAdmin() || isOfficerMatch(existing().id, existing().scope);
+      allow create: if isVerifiedUser() && isValidId(branchId) && isValidBranch(incoming(), branchId) && isAdmin();
+      allow update: if isVerifiedUser() && isValidId(branchId) && isValidBranch(incoming(), branchId) && isAdmin() &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'leader', 'contactPhone', 'description', 'scope', 'updatedAt']);
+      allow delete: if isValidId(branchId) && isAdmin();
+    }
+
+    // 6. Members (Đoàn viên)
+    match /members/{memberId} {
+      allow get: if isValidId(memberId) && (isAdmin() || isOfficerMatch(existing().branchId, existing().branchScope));
+      allow list: if isAdmin() || isOfficerMatch(existing().branchId, existing().branchScope);
+      allow create: if isVerifiedUser() && isValidId(memberId) && isValidMember(incoming(), memberId) && (
+        isAdmin() ||
+        isOfficerMatch(incoming().branchId, incoming().branchScope)
+      );
+      allow update: if isVerifiedUser() && isValidId(memberId) && isValidMember(incoming(), memberId) &&
+        incoming().createdAt == existing().createdAt && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'cccd', 'fullName', 'gender', 'dob', 'joinDate', 'position',
+            'branchId', 'branchScope', 'phone', 'email', 'hometown',
+            'status', 'isNewMember', 'isPartyMember', 'photoUrl', 'updatedAt'
+          ])) ||
+          (isOfficerMatch(existing().branchId, existing().branchScope) &&
+            incoming().branchId == existing().branchId &&
+            incoming().branchScope == existing().branchScope &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'cccd', 'fullName', 'gender', 'dob', 'joinDate', 'position',
+              'phone', 'email', 'hometown', 'status', 'isNewMember', 'isPartyMember', 'photoUrl', 'updatedAt'
+            ]))
+        );
+      allow delete: if isValidId(memberId) && isAdmin();
+    }
+
+    // 7. Fees (Đoàn phí)
+    match /fees/{feeId} {
+      allow get: if isValidId(feeId) && (isAdmin() || isOfficerMatch(existing().branchId, existing().branchScope));
+      allow list: if isAdmin() || isOfficerMatch(existing().branchId, existing().branchScope);
+      allow create: if isVerifiedUser() && isValidId(feeId) && isValidFee(incoming(), feeId) && (
+        isAdmin() ||
+        isOfficerMatch(incoming().branchId, incoming().branchScope)
+      );
+      allow update: if isVerifiedUser() && isValidId(feeId) && isValidFee(incoming(), feeId) && (
+        (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+          'memberId', 'branchId', 'branchScope', 'year', 'month', 'amount', 'status', 'payDate', 'updatedAt'
+        ])) ||
+        (isOfficerMatch(existing().branchId, existing().branchScope) &&
+          incoming().memberId == existing().memberId &&
+          incoming().branchId == existing().branchId &&
+          incoming().branchScope == existing().branchScope &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['amount', 'status', 'payDate', 'updatedAt']))
+      );
+      allow delete: if isValidId(feeId) && isAdmin();
+    }
+
+    // 8. Transfers (Chuyển sinh hoạt)
+    match /transfers/{transferId} {
+      allow get: if isValidId(transferId) && (isAdmin() || isOfficerMatch(existing().branchId, existing().branchScope));
+      allow list: if isAdmin() || isOfficerMatch(existing().branchId, existing().branchScope);
+      allow create: if isVerifiedUser() && isValidId(transferId) && isValidTransfer(incoming(), transferId) && (
+        isAdmin() ||
+        isOfficerMatch(incoming().branchId, incoming().branchScope)
+      );
+      allow update: if isVerifiedUser() && isValidId(transferId) && isValidTransfer(incoming(), transferId) && (
+        (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+          'memberId', 'branchId', 'branchScope', 'transferType', 'fromUnit', 'toUnit', 'transferDate', 'status', 'note', 'updatedAt'
+        ])) ||
+        (isOfficerMatch(existing().branchId, existing().branchScope) &&
+          incoming().memberId == existing().memberId &&
+          incoming().branchId == existing().branchId &&
+          incoming().branchScope == existing().branchScope &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'transferType', 'fromUnit', 'toUnit', 'transferDate', 'status', 'note', 'updatedAt'
+          ]))
+      );
+      allow delete: if isValidId(transferId) && (
+        isAdmin() ||
+        isOfficerMatch(existing().branchId, existing().branchScope)
+      );
+    }
+
+    // 9. Evaluations (Đánh giá xếp loại)
+    match /evaluations/{evalId} {
+      allow get: if isValidId(evalId) && (isAdmin() || isOfficerMatch(existing().branchId, existing().branchScope));
+      allow list: if isAdmin() || isOfficerMatch(existing().branchId, existing().branchScope);
+      allow create: if isVerifiedUser() && isValidId(evalId) && isValidEvaluation(incoming(), evalId) && (
+        isAdmin() ||
+        isOfficerMatch(incoming().branchId, incoming().branchScope)
+      );
+      allow update: if isVerifiedUser() && isValidId(evalId) && isValidEvaluation(incoming(), evalId) && (
+        (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+          'memberId', 'branchId', 'branchScope', 'year', 'rating', 'notes', 'reviewSlip', 'updatedAt'
+        ])) ||
+        (isOfficerMatch(existing().branchId, existing().branchScope) &&
+          incoming().memberId == existing().memberId &&
+          incoming().branchId == existing().branchId &&
+          incoming().branchScope == existing().branchScope &&
+          incoming().year == existing().year &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['rating', 'notes', 'reviewSlip', 'updatedAt']))
+      );
+      allow delete: if isValidId(evalId) && isAdmin();
+    }
+
+    // 10. Shared Settings (non-PII review slip defaults)
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && settingId == 'reviewSlipDefaults' && (isAdmin() || isAuthorizedOfficer());
+      allow list: if false;
+      allow create: if isVerifiedUser() && isValidId(settingId) && settingId == 'reviewSlipDefaults' &&
+        isValidSettings(incoming()) && (isAdmin() || isAuthorizedOfficer());
+      allow update: if isVerifiedUser() && isValidId(settingId) && settingId == 'reviewSlipDefaults' &&
+        isValidSettings(incoming()) && (isAdmin() || isAuthorizedOfficer()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'communeUnion', 'residenceBranch', 'location', 'schoolName',
+          'regulationIssuer', 'communeConfirmTitle', 'communeSecretary', 'updatedAt'
+        ]);
+      allow delete: if isValidId(settingId) && isAdmin();
+    }
+  }
+}

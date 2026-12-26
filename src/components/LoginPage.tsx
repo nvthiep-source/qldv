@@ -1,26 +1,38 @@
 import React, { useState } from 'react';
-import { ChiDoan, SystemUser } from '../types';
-import { verifyPassword } from '../utils/passwordHash';
+import {
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  signOut,
+} from 'firebase/auth';
+import { auth, BOOTSTRAP_ADMIN_AUTH_EMAIL } from '../firebase';
+import {
+  deriveAuthPassword,
+  mapAuthErrorToVietnamese,
+  usernameToAuthEmail,
+} from '../utils/firebaseAuthHelpers';
 import {
   Lock,
   User,
   Eye,
   EyeOff,
   LogIn,
+  LogOut,
   AlertTriangle,
+  Loader2,
 } from 'lucide-react';
 import youthUnionLoginImg from '../assets/images/youth_union_login_1798207274833.jpg';
 import huyHieuDoanImg from '../assets/images/huy_hieu_doan.png';
 
 interface LoginPageProps {
-  users: SystemUser[];
-  branches: ChiDoan[];
-  onLoginSuccess: (user: SystemUser) => void;
+  isLoadingAuth?: boolean;
+  unauthorizedEmail?: string | null;
+  authError?: string | null;
 }
 
 export default function LoginPage({
-  users,
-  onLoginSuccess,
+  isLoadingAuth = false,
+  unauthorizedEmail = null,
+  authError = null,
 }: LoginPageProps) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -42,32 +54,59 @@ export default function LoginPage({
       return;
     }
 
-    const matchedUser = users.find(
-      (u) => u.username.trim().toLowerCase() === cleanUsername
-    );
-    if (!matchedUser) {
-      setError('Tài khoản không tồn tại. Vui lòng kiểm tra lại tên đăng nhập.');
-      return;
-    }
-    if (matchedUser.isActive === false) {
-      setError('Tài khoản này đang bị tạm khóa. Vui lòng liên hệ Quản trị viên (Admin).');
-      return;
-    }
+    const email = usernameToAuthEmail(cleanUsername);
+    const authPassword = deriveAuthPassword(password);
 
     setIsSubmitting(true);
     try {
-      const valid = await verifyPassword(password, matchedUser);
-      if (!valid) {
-        setError('Mật khẩu chưa chính xác. Vui lòng thử lại.');
-        return;
+      await signInWithEmailAndPassword(auth, email, authPassword);
+    } catch (err: unknown) {
+      const code =
+        err && typeof err === 'object' && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+
+      if (
+        email === BOOTSTRAP_ADMIN_AUTH_EMAIL &&
+        password === 'admin' &&
+        (code === 'auth/user-not-found' || code === 'auth/invalid-credential')
+      ) {
+        try {
+          await createUserWithEmailAndPassword(auth, email, authPassword);
+          return;
+        } catch (bootstrapErr: unknown) {
+          const bCode =
+            bootstrapErr && typeof bootstrapErr === 'object' && 'code' in bootstrapErr
+              ? String((bootstrapErr as { code?: unknown }).code)
+              : '';
+          if (bCode === 'auth/email-already-in-use') {
+            setError('Mật khẩu tài khoản admin chưa chính xác. Vui lòng thử lại.');
+          } else {
+            setError(mapAuthErrorToVietnamese(bCode));
+          }
+          return;
+        }
       }
-      onLoginSuccess(matchedUser);
-    } catch {
-      setError('Không thể xác thực tài khoản lúc này. Vui lòng thử lại.');
+
+      setError(mapAuthErrorToVietnamese(code));
     } finally {
       setIsSubmitting(false);
     }
   };
+
+  const handleSignOutUnauthorized = async () => {
+    setError('');
+    try {
+      await signOut(auth);
+    } catch {
+      setError('Không thể đăng xuất lúc này. Vui lòng tải lại trang.');
+    }
+  };
+
+  const displayedError = error || authError || '';
+  const displayedAccount = unauthorizedEmail
+    ? unauthorizedEmail.replace(/@qldv-trungkenh\.local$/i, '')
+    : '';
 
   return (
     <div className="min-h-screen bg-slate-100 flex flex-col justify-between">
@@ -101,7 +140,7 @@ export default function LoginPage({
                   Đăng nhập theo đúng vai trò phụ trách
                 </h2>
                 <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-                  Mỗi tài khoản chỉ truy cập đúng phạm vi chi đoàn và nghiệp vụ được phân quyền, hỗ trợ quản lý đoàn viên, đoàn phí, chuyển sinh hoạt, xếp loại và chữ ký điện tử.
+                  Mỗi tài khoản chỉ truy cập đúng phạm vi chi đoàn và nghiệp vụ được phân quyền, đồng bộ dữ liệu trực tuyến trên mọi thiết bị.
                 </p>
               </div>
 
@@ -129,71 +168,101 @@ export default function LoginPage({
               </p>
             </div>
 
-            {error && (
-              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-start gap-2">
-                <AlertTriangle className="w-4 h-4 flex-shrink-0 mt-0.5" />
-                <span>{error}</span>
+            {isLoadingAuth ? (
+              <div className="py-10 flex flex-col items-center justify-center gap-3 text-slate-500">
+                <Loader2 className="w-7 h-7 animate-spin text-indigo-600" />
+                <p className="text-xs font-semibold">Đang kiểm tra phiên đăng nhập...</p>
               </div>
-            )}
-
-            <form onSubmit={handleSubmit} className="space-y-4">
-              <div>
-                <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1.5">
-                  Tài khoản (Tên đăng nhập)
-                </label>
-                <div className="relative">
-                  <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    value={username}
-                    onChange={(e) => {
-                      setUsername(e.target.value);
-                      if (error) setError('');
-                    }}
-                    placeholder="Nhập tên đăng nhập"
-                    autoComplete="username"
-                    className="w-full bg-slate-50 border border-slate-200 focus:border-indigo-500 focus:bg-white rounded-xl pl-10 pr-4 py-3 text-sm text-slate-800 outline-none transition-all"
-                  />
+            ) : unauthorizedEmail ? (
+              <div className="space-y-4">
+                <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs space-y-2">
+                  <div className="flex items-start gap-2 font-bold">
+                    <AlertTriangle className="w-4 h-4 flex-shrink-0 mt-0.5 text-amber-600" />
+                    <span>Tài khoản chưa được cấp quyền hoặc đang tạm khóa</span>
+                  </div>
+                  <p className="leading-relaxed text-amber-800">
+                    Tài khoản <strong className="font-mono">{displayedAccount}</strong> chưa có phân quyền hoạt động trên hệ thống. Vui lòng liên hệ Quản trị viên (Admin) để kiểm tra lại.
+                  </p>
                 </div>
-              </div>
 
-              <div>
-                <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1.5">
-                  Mật khẩu
-                </label>
-                <div className="relative">
-                  <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    type={showPassword ? 'text' : 'password'}
-                    value={password}
-                    onChange={(e) => {
-                      setPassword(e.target.value);
-                      if (error) setError('');
-                    }}
-                    placeholder="Nhập mật khẩu"
-                    autoComplete="current-password"
-                    className="w-full bg-slate-50 border border-slate-200 focus:border-indigo-500 focus:bg-white rounded-xl pl-10 pr-11 py-3 text-sm text-slate-800 outline-none transition-all"
-                  />
+                <button
+                  type="button"
+                  onClick={handleSignOutUnauthorized}
+                  className="w-full bg-slate-800 hover:bg-slate-900 text-white font-bold text-sm py-3 rounded-xl shadow-md transition-all flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <LogOut className="w-4 h-4" />
+                  Quay lại trang đăng nhập
+                </button>
+              </div>
+            ) : (
+              <>
+                {displayedError && (
+                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 flex-shrink-0 mt-0.5" />
+                    <span>{displayedError}</span>
+                  </div>
+                )}
+
+                <form onSubmit={handleSubmit} className="space-y-4">
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1.5">
+                      Tài khoản (Tên đăng nhập)
+                    </label>
+                    <div className="relative">
+                      <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={username}
+                        onChange={(e) => {
+                          setUsername(e.target.value);
+                          if (error) setError('');
+                        }}
+                        placeholder="Nhập tên đăng nhập"
+                        autoComplete="username"
+                        className="w-full bg-slate-50 border border-slate-200 focus:border-indigo-500 focus:bg-white rounded-xl pl-10 pr-4 py-3 text-sm text-slate-800 outline-none transition-all"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1.5">
+                      Mật khẩu
+                    </label>
+                    <div className="relative">
+                      <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        type={showPassword ? 'text' : 'password'}
+                        value={password}
+                        onChange={(e) => {
+                          setPassword(e.target.value);
+                          if (error) setError('');
+                        }}
+                        placeholder="Nhập mật khẩu"
+                        autoComplete="current-password"
+                        className="w-full bg-slate-50 border border-slate-200 focus:border-indigo-500 focus:bg-white rounded-xl pl-10 pr-11 py-3 text-sm text-slate-800 outline-none transition-all"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((prev) => !prev)}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                        aria-label={showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                      >
+                        {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+
                   <button
-                    type="button"
-                    onClick={() => setShowPassword((prev) => !prev)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
-                    aria-label={showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                    type="submit"
+                    disabled={isSubmitting}
+                    className="w-full bg-indigo-600 hover:bg-indigo-700 disabled:bg-indigo-400 text-white font-bold text-sm py-3 rounded-xl shadow-md transition-all flex items-center justify-center gap-2 cursor-pointer"
                   >
-                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    <LogIn className="w-4 h-4" />
+                    {isSubmitting ? 'Đang đăng nhập...' : 'Đăng nhập'}
                   </button>
-                </div>
-              </div>
-
-              <button
-                type="submit"
-                disabled={isSubmitting}
-                className="w-full bg-indigo-600 hover:bg-indigo-700 disabled:bg-indigo-400 text-white font-bold text-sm py-3 rounded-xl shadow-md transition-all flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <LogIn className="w-4 h-4" />
-                {isSubmitting ? 'Đang kiểm tra...' : 'Đăng nhập'}
-              </button>
-            </form>
+                </form>
+              </>
+            )}
           </div>
         </div>
       </div>

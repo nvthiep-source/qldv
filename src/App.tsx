@@ -1,12 +1,34 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { ChiDoan, DoanVien, DoanPhi, ChuyenSinhHoat, DanhGiaXepLoai, SystemUser, RatingType, TransferStatus, FeeStatus } from './types';
-import { 
-  INITIAL_BRANCHES, 
-  INITIAL_MEMBERS, 
-  INITIAL_FEES, 
-  INITIAL_TRANSFERS, 
-  INITIAL_EVALUATIONS, 
-  INITIAL_USERS 
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { onAuthStateChanged, signOut, User as FirebaseUser } from 'firebase/auth';
+import {
+  collection,
+  doc,
+  getDoc,
+  limit,
+  onSnapshot,
+  query,
+  QueryConstraint,
+  serverTimestamp,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
+import {
+  ChiDoan,
+  DoanVien,
+  DoanPhi,
+  ChuyenSinhHoat,
+  DanhGiaXepLoai,
+  SystemUser,
+  RatingType,
+  TransferStatus,
+} from './types';
+import {
+  INITIAL_BRANCHES,
+  INITIAL_MEMBERS,
+  INITIAL_FEES,
+  INITIAL_TRANSFERS,
+  INITIAL_EVALUATIONS,
+  INITIAL_USERS,
 } from './data/initialData';
 import {
   canAccessBranch,
@@ -14,6 +36,26 @@ import {
   getUserScopeDescription,
   NON_ADMIN_ALLOWED_TABS,
 } from './utils/permissions';
+import { auth, db, handleFirestoreError, OperationType } from './firebase';
+import {
+  CloudAuthProfile,
+  deleteBranchFromCloud,
+  deleteMemberFromCloud,
+  deleteMembersBatchFromCloud,
+  deleteTransferFromCloud,
+  deleteUserFromCloud,
+  resolveCloudAuthProfile,
+  sanitizeId,
+  saveBranchToCloud,
+  saveEvaluationToCloud,
+  saveFeesBatchToCloud,
+  saveFeeToCloud,
+  saveMemberToCloud,
+  saveTransferToCloud,
+  saveUserToCloud,
+  SigningAssetDoc,
+  syncSigningAsset,
+} from './utils/firestoreSync';
 
 // Import components
 import Dashboard from './components/Dashboard';
@@ -29,36 +71,44 @@ import SignatureModal from './components/SignatureModal';
 import StampModal from './components/StampModal';
 import HelpManual from './components/HelpManual';
 
-import { 
-  Users, UserCheck, UserCog, Home, Coins, ArrowLeftRight, Award, 
-  HelpCircle, Shield, LogOut, PenTool, Stamp, ChevronRight, ChevronDown, Menu, CheckCircle2
+import {
+  Users,
+  UserCheck,
+  UserCog,
+  Home,
+  Coins,
+  ArrowLeftRight,
+  Award,
+  HelpCircle,
+  Shield,
+  LogOut,
+  PenTool,
+  Stamp,
+  ChevronRight,
+  ChevronDown,
+  Menu,
+  CheckCircle2,
+  AlertTriangle,
+  RotateCcw,
+  X,
 } from 'lucide-react';
 import huyHieuDoanImg from './assets/images/huy_hieu_doan.png';
 
-const CLEAN_BLANK_VERSION_KEY = 'y_clean_blank_v1';
-
-function ensureCleanBlankState() {
-  try {
-    if (localStorage.getItem(CLEAN_BLANK_VERSION_KEY) !== 'true') {
-      localStorage.removeItem('y_branches');
-      localStorage.removeItem('y_members');
-      localStorage.removeItem('y_fees');
-      localStorage.removeItem('y_transfers');
-      localStorage.removeItem('y_evaluations');
-      localStorage.removeItem('y_users');
-      localStorage.removeItem('y_current_user_id');
-      localStorage.removeItem('y_is_logged_in');
-      localStorage.setItem(CLEAN_BLANK_VERSION_KEY, 'true');
-    }
-  } catch {
-    // Ignore storage access errors in restricted browser contexts
+function formatSyncErrorMessage(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  if (raw.includes('permission-denied') || raw.includes('Missing or insufficient permissions')) {
+    return 'Không đủ quyền thực hiện thao tác trên Firestore. Vui lòng kiểm tra phân quyền hoặc đăng nhập lại.';
   }
+  if (raw.includes('resource-exhausted') || raw.includes('quota')) {
+    return 'Hệ thống tạm đạt giới hạn lượt đọc/ghi Firestore trong ngày. Vui lòng thử lại sau.';
+  }
+  if (raw.includes('offline') || raw.includes('network')) {
+    return 'Mất kết nối tới máy chủ Firebase. Dữ liệu chưa được lưu lên đám mây.';
+  }
+  return 'Không thể đồng bộ dữ liệu lên Firebase. Vui lòng kiểm tra mạng và thử lại.';
 }
 
 export default function App() {
-  // Wipe legacy sample data from localStorage once so the app starts blank
-  ensureCleanBlankState();
-
   // Navigation tab
   const [activeTab, setActiveTab] = useState<string>('dashboard');
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
@@ -66,100 +116,337 @@ export default function App() {
   const [isStampModalOpen, setIsStampModalOpen] = useState(false);
   const [isAccountMenuOpen, setIsAccountMenuOpen] = useState(false);
   const accountMenuRef = useRef<HTMLDivElement>(null);
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
-    return localStorage.getItem('y_is_logged_in') === 'true';
-  });
 
-  // Managed user accounts persisted in localStorage
-  const [users, setUsers] = useState<SystemUser[]>(() => {
-    const saved = localStorage.getItem('y_users');
-    if (saved) {
+  // Firebase Auth & Cloud authorization state
+  const [authUser, setAuthUser] = useState<FirebaseUser | null>(null);
+  const [cloudAuth, setCloudAuth] = useState<CloudAuthProfile | null>(null);
+  const [isAuthLoading, setIsAuthLoading] = useState<boolean>(true);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [usersLoadedFromCloud, setUsersLoadedFromCloud] = useState<boolean>(false);
+  const hasEnsuredAdminDocRef = useRef<boolean>(false);
+
+  // Cloud-synced collections
+  const [users, setUsers] = useState<SystemUser[]>(INITIAL_USERS);
+  const [signingAssets, setSigningAssets] = useState<SigningAssetDoc[]>([]);
+  const [currentUserId, setCurrentUserId] = useState<string>(INITIAL_USERS[0].id);
+
+  const [branches, setBranches] = useState<ChiDoan[]>(INITIAL_BRANCHES);
+  const [members, setMembers] = useState<DoanVien[]>(INITIAL_MEMBERS);
+  const [fees, setFees] = useState<DoanPhi[]>(INITIAL_FEES);
+  const [transfers, setTransfers] = useState<ChuyenSinhHoat[]>(INITIAL_TRANSFERS);
+  const [evaluations, setEvaluations] = useState<DanhGiaXepLoai[]>(INITIAL_EVALUATIONS);
+
+  const isCloudAdmin = Boolean(cloudAuth?.authorized && cloudAuth.isAdmin);
+
+  // Merge non-PII signing assets (stamps & signatures) so officers can export PDFs/DOCX with Admin's stamp
+  const usersWithAssets = useMemo<SystemUser[]>(() => {
+    const adminStampAsset = signingAssets.find(
+      (a) => a.assetType === 'stamp' && a.role === 'ADMIN'
+    );
+    const adminSigAsset = signingAssets.find(
+      (a) => a.assetType === 'signature' && a.role === 'ADMIN'
+    );
+
+    const mapped = users.map((u) => {
+      const userSig = signingAssets.find(
+        (a) => a.assetType === 'signature' && a.userId === u.id
+      );
+      const userStamp =
+        u.role === 'ADMIN'
+          ? signingAssets.find((a) => a.assetType === 'stamp' && a.userId === u.id) ||
+            adminStampAsset
+          : undefined;
+      return {
+        ...u,
+        signatureImage: u.signatureImage || userSig?.image,
+        signatureName: u.signatureName || userSig?.signerName,
+        signatureTitle: u.signatureTitle || userSig?.signerTitle,
+        stampImage: u.role === 'ADMIN' ? u.stampImage || userStamp?.image : u.stampImage,
+        stampLabel: u.role === 'ADMIN' ? u.stampLabel || userStamp?.label : u.stampLabel,
+      };
+    });
+
+    // If an officer has no ADMIN user doc (due to PII isolation), expose a minimal non-PII placeholder carrying Admin's stamp/signature for PDF/DOCX exports
+    if (!isCloudAdmin && !mapped.some((u) => u.role === 'ADMIN') && (adminStampAsset || adminSigAsset)) {
+      mapped.push({
+        id: adminStampAsset?.userId || adminSigAsset?.userId || 'u-1',
+        username: 'admin',
+        fullName: adminSigAsset?.signerName || 'BCH Đoàn xã',
+        role: 'ADMIN',
+        isActive: true,
+        signatureImage: adminSigAsset?.image,
+        signatureName: adminSigAsset?.signerName,
+        signatureTitle: adminSigAsset?.signerTitle,
+        stampImage: adminStampAsset?.image,
+        stampLabel: adminStampAsset?.label,
+      });
+    }
+
+    return mapped;
+  }, [users, signingAssets, isCloudAdmin]);
+
+  // Never fall back currentUser to a non-admin officer when signed in as Cloud Admin
+  const currentUser: SystemUser = useMemo(() => {
+    if (isCloudAdmin) {
+      return (
+        usersWithAssets.find((u) => u.id === currentUserId && u.isActive !== false) ||
+        usersWithAssets.find((u) => u.id === 'u-1') ||
+        usersWithAssets.find((u) => u.role === 'ADMIN' && u.isActive !== false) ||
+        INITIAL_USERS[0]
+      );
+    }
+
+    const officerProfile =
+      (cloudAuth?.userId && usersWithAssets.find((u) => u.id === cloudAuth.userId)) ||
+      usersWithAssets.find((u) => u.role !== 'ADMIN' && u.isActive !== false);
+
+    if (officerProfile) return officerProfile;
+
+    return {
+      id: cloudAuth?.userId || 'officer',
+      username: authUser?.email?.replace(/@qldv-trungkenh\.local$/i, '') || 'officer',
+      fullName: 'Cán bộ chi đoàn',
+      role: cloudAuth?.role || 'VILLAGE_OFFICER',
+      scope: cloudAuth?.scope,
+      branchId: cloudAuth?.branchId,
+      isActive: true,
+    };
+  }, [isCloudAdmin, usersWithAssets, currentUserId, cloudAuth, authUser?.email]);
+
+  const runCloudTask = (task: Promise<unknown>) => {
+    task.catch((err) => {
+      setSyncError(formatSyncErrorMessage(err));
+    });
+  };
+
+  // Monitor Firebase Auth session
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
+      setAuthError(null);
+      setSyncError(null);
+      setUsersLoadedFromCloud(false);
+      hasEnsuredAdminDocRef.current = false;
+
+      if (!fbUser) {
+        setAuthUser(null);
+        setCloudAuth(null);
+        setUsers(INITIAL_USERS);
+        setSigningAssets([]);
+        setBranches(INITIAL_BRANCHES);
+        setMembers(INITIAL_MEMBERS);
+        setFees(INITIAL_FEES);
+        setTransfers(INITIAL_TRANSFERS);
+        setEvaluations(INITIAL_EVALUATIONS);
+        setCurrentUserId(INITIAL_USERS[0].id);
+        setIsAuthLoading(false);
+        return;
+      }
+
+      setIsAuthLoading(true);
+      setAuthUser(fbUser);
       try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed.map((u: SystemUser) =>
-            u.id === 'u-1' &&
-            u.username?.trim().toLowerCase() === 'admin' &&
-            u.fullName?.trim() === 'Nguyễn Văn Thiệp'
-              ? { ...u, fullName: 'Admin' }
-              : u
-          );
+        const profile = await resolveCloudAuthProfile(
+          fbUser.uid,
+          fbUser.email,
+          fbUser.emailVerified
+        );
+        setCloudAuth(profile);
+        if (profile.authorized) {
+          setCurrentUserId(profile.isAdmin ? INITIAL_USERS[0].id : profile.userId || 'officer');
         }
+      } catch (err) {
+        setCloudAuth({ authorized: false, isAdmin: false, role: 'VILLAGE_OFFICER' });
+        setAuthError(formatSyncErrorMessage(err));
+      } finally {
+        setIsAuthLoading(false);
+      }
+    });
+
+    return () => unsubscribe();
+  }, []);
+
+  // Scoped real-time Firestore listeners
+  useEffect(() => {
+    if (!authUser || !cloudAuth?.authorized) return;
+
+    const unsubscribers: Array<() => void> = [];
+    const onListenerError = (path: string) => (err: unknown) => {
+      setSyncError(formatSyncErrorMessage(err));
+      try {
+        handleFirestoreError(err, OperationType.LIST, path);
       } catch {
-        // Fallback to initial users on malformed storage
+        // Error surfaced inline via syncError banner
+      }
+    };
+
+    const branchConstraints: QueryConstraint[] = [];
+    const memberConstraints: QueryConstraint[] = [];
+
+    if (!cloudAuth.isAdmin) {
+      if (cloudAuth.branchId) {
+        branchConstraints.push(where('id', '==', cloudAuth.branchId));
+        memberConstraints.push(where('branchId', '==', cloudAuth.branchId));
+      } else if (cloudAuth.scope) {
+        branchConstraints.push(where('scope', '==', cloudAuth.scope));
+        memberConstraints.push(where('branchScope', '==', cloudAuth.scope));
+      } else {
+        // Unscoped officer receives empty datasets instead of failing rules
+        setBranches([]);
+        setMembers([]);
+        setFees([]);
+        setTransfers([]);
+        setEvaluations([]);
+        return;
       }
     }
-    return INITIAL_USERS;
-  });
 
-  const [currentUserId, setCurrentUserId] = useState<string>(() => {
-    return localStorage.getItem('y_current_user_id') || INITIAL_USERS[0].id;
-  });
+    unsubscribers.push(
+      onSnapshot(
+        query(collection(db, 'branches'), ...branchConstraints, limit(500)),
+        (snap) => {
+          setBranches(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ChiDoan, 'id'>) })));
+        },
+        onListenerError('branches')
+      )
+    );
 
-  const currentUser =
-    users.find((u) => u.id === currentUserId && u.isActive !== false) ||
-    users.find((u) => u.role === 'ADMIN' && u.isActive !== false) ||
-    users.find((u) => u.isActive !== false) ||
-    INITIAL_USERS[0];
+    unsubscribers.push(
+      onSnapshot(
+        query(collection(db, 'members'), ...memberConstraints, limit(500)),
+        (snap) => {
+          setMembers(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<DoanVien, 'id'>) })));
+        },
+        onListenerError('members')
+      )
+    );
 
-  // Main databases managed via state
-  const [branches, setBranches] = useState<ChiDoan[]>(() => {
-    const saved = localStorage.getItem('y_branches');
-    return saved ? JSON.parse(saved) : INITIAL_BRANCHES;
-  });
+    unsubscribers.push(
+      onSnapshot(
+        query(collection(db, 'fees'), ...memberConstraints, limit(500)),
+        (snap) => {
+          setFees(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<DoanPhi, 'id'>) })));
+        },
+        onListenerError('fees')
+      )
+    );
 
-  const [members, setMembers] = useState<DoanVien[]>(() => {
-    const saved = localStorage.getItem('y_members');
-    return saved ? JSON.parse(saved) : INITIAL_MEMBERS;
-  });
+    unsubscribers.push(
+      onSnapshot(
+        query(collection(db, 'transfers'), ...memberConstraints, limit(500)),
+        (snap) => {
+          setTransfers(
+            snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ChuyenSinhHoat, 'id'>) }))
+          );
+        },
+        onListenerError('transfers')
+      )
+    );
 
-  const [fees, setFees] = useState<DoanPhi[]>(() => {
-    const saved = localStorage.getItem('y_fees');
-    return saved ? JSON.parse(saved) : INITIAL_FEES;
-  });
+    unsubscribers.push(
+      onSnapshot(
+        query(collection(db, 'evaluations'), ...memberConstraints, limit(500)),
+        (snap) => {
+          setEvaluations(
+            snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<DanhGiaXepLoai, 'id'>) }))
+          );
+        },
+        onListenerError('evaluations')
+      )
+    );
 
-  const [transfers, setTransfers] = useState<ChuyenSinhHoat[]>(() => {
-    const saved = localStorage.getItem('y_transfers');
-    return saved ? JSON.parse(saved) : INITIAL_TRANSFERS;
-  });
+    const userConstraints: QueryConstraint[] = cloudAuth.isAdmin
+      ? [limit(200)]
+      : cloudAuth.userId
+        ? [where('id', '==', cloudAuth.userId), limit(10)]
+        : [];
 
-  const [evaluations, setEvaluations] = useState<DanhGiaXepLoai[]>(() => {
-    const saved = localStorage.getItem('y_evaluations');
-    return saved ? JSON.parse(saved) : INITIAL_EVALUATIONS;
-  });
+    if (userConstraints.length > 0) {
+      unsubscribers.push(
+        onSnapshot(
+          query(collection(db, 'users'), ...userConstraints),
+          (snap) => {
+            const loaded = snap.docs.map((d) => ({
+              id: d.id,
+              ...(d.data() as Omit<SystemUser, 'id'>),
+            }));
+            if (cloudAuth.isAdmin) {
+              // Always keep default primary Admin (u-1) present in state
+              const hasPrimaryAdmin = loaded.some((u) => u.id === 'u-1');
+              setUsers(hasPrimaryAdmin ? loaded : [INITIAL_USERS[0], ...loaded]);
+              setUsersLoadedFromCloud(true);
+            } else if (loaded.length > 0) {
+              setUsers(loaded);
+            }
+          },
+          onListenerError('users')
+        )
+      );
+    }
 
-  // Save changes to localStorage on state mutations
+    const assetConstraints: QueryConstraint[] = cloudAuth.isAdmin
+      ? [limit(200)]
+      : [where('assetType', 'in', ['stamp', 'signature']), limit(200)];
+
+    unsubscribers.push(
+      onSnapshot(
+        query(collection(db, 'signingAssets'), ...assetConstraints),
+        (snap) => {
+          setSigningAssets(
+            snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SigningAssetDoc, 'id'>) }))
+          );
+        },
+        onListenerError('signingAssets')
+      )
+    );
+
+    // One-time load of shared review slip defaults cached safely for DOCX export
+    getDoc(doc(db, 'settings', 'reviewSlipDefaults'))
+      .then((snap) => {
+        if (!snap.exists()) return;
+        const data = snap.data() as Record<string, unknown>;
+        const clean: Record<string, string> = {};
+        for (const key of [
+          'communeUnion',
+          'residenceBranch',
+          'location',
+          'schoolName',
+          'regulationIssuer',
+          'communeConfirmTitle',
+          'communeSecretary',
+        ]) {
+          if (typeof data[key] === 'string') clean[key] = data[key] as string;
+        }
+        try {
+          localStorage.setItem('y_review_slip_defaults', JSON.stringify(clean));
+        } catch {
+          // Ignore storage quota or restricted mode errors
+        }
+      })
+      .catch(() => {
+        // Optional shared defaults; keep local defaults if unreadable
+      });
+
+    return () => {
+      unsubscribers.forEach((unsub) => unsub());
+    };
+  }, [authUser, cloudAuth]);
+
+  // Persist default primary Admin doc (/users/u-1) once if absent in Firestore (outside onSnapshot)
   useEffect(() => {
-    localStorage.setItem('y_branches', JSON.stringify(branches));
-  }, [branches]);
-
-  useEffect(() => {
-    localStorage.setItem('y_members', JSON.stringify(members));
-  }, [members]);
-
-  useEffect(() => {
-    localStorage.setItem('y_fees', JSON.stringify(fees));
-  }, [fees]);
-
-  useEffect(() => {
-    localStorage.setItem('y_transfers', JSON.stringify(transfers));
-  }, [transfers]);
-
-  useEffect(() => {
-    localStorage.setItem('y_evaluations', JSON.stringify(evaluations));
-  }, [evaluations]);
-
-  useEffect(() => {
-    localStorage.setItem('y_users', JSON.stringify(users));
-  }, [users]);
-
-  useEffect(() => {
-    localStorage.setItem('y_current_user_id', currentUser.id);
-  }, [currentUser.id]);
-
-  useEffect(() => {
-    localStorage.setItem('y_is_logged_in', String(isAuthenticated));
-  }, [isAuthenticated]);
+    if (!isCloudAdmin || !usersLoadedFromCloud || hasEnsuredAdminDocRef.current) return;
+    hasEnsuredAdminDocRef.current = true;
+    getDoc(doc(db, 'users', 'u-1'))
+      .then((snap) => {
+        if (!snap.exists()) {
+          return saveUserToCloud(INITIAL_USERS[0]);
+        }
+        return undefined;
+      })
+      .catch((err) => {
+        setSyncError(formatSyncErrorMessage(err));
+      });
+  }, [isCloudAdmin, usersLoadedFromCloud]);
 
   useEffect(() => {
     if (currentUser.role !== 'ADMIN' && !NON_ADMIN_ALLOWED_TABS.has(activeTab)) {
@@ -187,7 +474,7 @@ export default function App() {
     };
   }, [isAccountMenuOpen]);
 
-  // Handler functions
+  // Handler functions (optimistic UI + Firestore cloud sync)
   const handleAddMember = (newMember: Omit<DoanVien, 'id' | 'createdAt'>) => {
     const existingIds = new Set(members.map((m) => m.id));
     let nextNum = members.length + 1;
@@ -202,19 +489,23 @@ export default function App() {
       createdAt: new Date().toISOString(),
     };
     setMembers((prev) => [entry, ...prev]);
+    runCloudTask(saveMemberToCloud(entry, branches));
   };
 
   const handleUpdateMember = (updatedMember: DoanVien) => {
     setMembers((prev) => prev.map((m) => (m.id === updatedMember.id ? updatedMember : m)));
+    runCloudTask(saveMemberToCloud(updatedMember, branches));
   };
 
   const handleDeleteMember = (id: string) => {
     setMembers((prev) => prev.filter((m) => m.id !== id));
+    runCloudTask(deleteMemberFromCloud(id));
   };
 
   const handleDeleteMembers = (ids: string[]) => {
     const idSet = new Set(ids);
     setMembers((prev) => prev.filter((m) => !idSet.has(m.id)));
+    runCloudTask(deleteMembersBatchFromCloud(ids));
   };
 
   const handleAddBranch = (newBranch: Omit<ChiDoan, 'id'>) => {
@@ -231,84 +522,102 @@ export default function App() {
       id,
     };
     setBranches((prev) => [...prev, entry]);
+    runCloudTask(saveBranchToCloud(entry));
   };
 
   const handleUpdateBranch = (updatedBranch: ChiDoan) => {
     setBranches((prev) => prev.map((b) => (b.id === updatedBranch.id ? updatedBranch : b)));
+    runCloudTask(saveBranchToCloud(updatedBranch));
   };
 
   const handleDeleteBranch = (id: string) => {
-    setBranches((prev) => prev.filter((b) => b.id !== id));
-    // Set members belonging to this branch to empty branch
-    setMembers((prev) => prev.map((m) => m.branchId === id ? { ...m, branchId: '' } : m));
+    const affectedMembers = members
+      .filter((m) => m.branchId === id)
+      .map((m) => ({ ...m, branchId: '' }));
+    const nextBranches = branches.filter((b) => b.id !== id);
+    setBranches(nextBranches);
+    setMembers((prev) => prev.map((m) => (m.branchId === id ? { ...m, branchId: '' } : m)));
+    runCloudTask(deleteBranchFromCloud(id));
+    affectedMembers.forEach((m) => runCloudTask(saveMemberToCloud(m, nextBranches)));
   };
 
   const handleToggleFeeStatus = (
-    memberId: string, 
-    year: number, 
-    month: number, 
-    isPaid: boolean, 
+    memberId: string,
+    year: number,
+    month: number,
+    isPaid: boolean,
     amount?: number
   ) => {
-    const feeIndex = fees.findIndex(
+    const existingFee = fees.find(
       (f) => f.memberId === memberId && f.year === year && f.month === month
     );
+    const todayStr = new Date().toISOString().split('T')[0];
 
-    if (feeIndex > -1) {
-      // Modify existing
-      setFees((prev) => {
-        const copy = [...prev];
-        copy[feeIndex] = {
-          ...copy[feeIndex],
+    const record: DoanPhi = existingFee
+      ? {
+          ...existingFee,
           status: isPaid ? 'PAID' : 'UNPAID',
-          payDate: isPaid ? new Date().toISOString().split('T')[0] : undefined,
+          payDate: isPaid ? todayStr : undefined,
+        }
+      : {
+          id: `f-${Date.now()}-${sanitizeId(memberId)}`,
+          memberId,
+          year,
+          month,
+          amount: amount || 2000,
+          status: isPaid ? 'PAID' : 'UNPAID',
+          payDate: isPaid ? todayStr : undefined,
         };
-        return copy;
-      });
-    } else {
-      // Create new fee record
-      const id = `f-${Date.now()}-${memberId}`;
-      const newRecord: DoanPhi = {
-        id,
-        memberId,
-        year,
-        month,
-        amount: amount || 2000,
-        status: isPaid ? 'PAID' : 'UNPAID',
-        payDate: isPaid ? new Date().toISOString().split('T')[0] : undefined,
-      };
-      setFees((prev) => [...prev, newRecord]);
-    }
+
+    setFees((prev) =>
+      existingFee
+        ? prev.map((f) => (f.id === record.id ? record : f))
+        : [...prev, record]
+    );
+    runCloudTask(saveFeeToCloud(record, members, branches));
   };
 
-  const handlePayGroupFee = (memberIds: string[], year: number, month: number, amount: number) => {
-    setFees((prev) => {
-      let updatedFees = [...prev];
-      memberIds.forEach((memberId) => {
-        const feeIndex = updatedFees.findIndex(
-          (f) => f.memberId === memberId && f.year === year && f.month === month
-        );
+  const handlePayGroupFee = (
+    memberIds: string[],
+    year: number,
+    month: number,
+    amount: number
+  ) => {
+    const todayStr = new Date().toISOString().split('T')[0];
+    const updatedRecords: DoanPhi[] = [];
+    const nextFees = [...fees];
 
-        if (feeIndex > -1) {
-          updatedFees[feeIndex] = {
-            ...updatedFees[feeIndex],
-            status: 'PAID',
-            payDate: new Date().toISOString().split('T')[0],
-          };
-        } else {
-          updatedFees.push({
-            id: `f-${Math.random().toString(36).substr(2, 9)}`,
-            memberId,
-            year,
-            month,
-            amount,
-            status: 'PAID',
-            payDate: new Date().toISOString().split('T')[0],
-          });
-        }
-      });
-      return updatedFees;
+    memberIds.forEach((memberId) => {
+      const feeIndex = nextFees.findIndex(
+        (f) => f.memberId === memberId && f.year === year && f.month === month
+      );
+      if (feeIndex > -1) {
+        const updated: DoanPhi = {
+          ...nextFees[feeIndex],
+          status: 'PAID',
+          payDate: todayStr,
+        };
+        nextFees[feeIndex] = updated;
+        updatedRecords.push(updated);
+      } else {
+        const created: DoanPhi = {
+          id: `f-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          memberId,
+          year,
+          month,
+          amount,
+          status: 'PAID',
+          payDate: todayStr,
+        };
+        nextFees.push(created);
+        updatedRecords.push(created);
+      }
     });
+
+    setFees(nextFees);
+    if (updatedRecords.length > 0) {
+      runCloudTask(saveFeesBatchToCloud(updatedRecords, members, branches));
+    }
   };
 
   const handleAddTransfer = (newTransfer: Omit<ChuyenSinhHoat, 'id' | 'status'>) => {
@@ -325,13 +634,14 @@ export default function App() {
       status: 'PENDING',
     };
     setTransfers((prev) => [entry, ...prev]);
+    runCloudTask(saveTransferToCloud(entry, members, branches));
   };
 
   const handleUpdateTransfer = (updated: ChuyenSinhHoat) => {
     const prevRecord = transfers.find((t) => t.id === updated.id);
     setTransfers((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+    runCloudTask(saveTransferToCloud(updated, members, branches));
 
-    // Sync member status when transitioning into APPROVED or changing type while APPROVED
     if (
       updated.status === 'APPROVED' &&
       (!prevRecord ||
@@ -339,37 +649,49 @@ export default function App() {
         prevRecord.transferType !== updated.transferType ||
         prevRecord.memberId !== updated.memberId)
     ) {
-      const isOutgoing = updated.transferType === 'OUTGOING';
-      setMembers((prev) =>
-        prev.map((m) =>
-          m.id === updated.memberId
-            ? { ...m, status: isOutgoing ? 'TRANSFERRED' : 'ACTIVE' }
-            : m
-        )
-      );
+      const targetMember = members.find((m) => m.id === updated.memberId);
+      if (targetMember) {
+        const updatedMember: DoanVien = {
+          ...targetMember,
+          status: updated.transferType === 'OUTGOING' ? 'TRANSFERRED' : 'ACTIVE',
+        };
+        setMembers((prev) =>
+          prev.map((m) => (m.id === updatedMember.id ? updatedMember : m))
+        );
+        runCloudTask(saveMemberToCloud(updatedMember, branches));
+      }
     }
   };
 
   const handleDeleteTransfer = (id: string) => {
     setTransfers((prev) => prev.filter((t) => t.id !== id));
+    runCloudTask(deleteTransferFromCloud(id));
   };
 
   const handleProcessTransfer = (id: string, status: TransferStatus, note?: string) => {
-    setTransfers((prev) =>
-      prev.map((t) => (t.id === id ? { ...t, status, note: note || t.note } : t))
-    );
-
-    // If approved, update member status automatically
     const transferRec = transfers.find((t) => t.id === id);
-    if (transferRec && status === 'APPROVED') {
-      const isOutgoing = transferRec.transferType === 'OUTGOING';
-      setMembers((prev) =>
-        prev.map((m) =>
-          m.id === transferRec.memberId
-            ? { ...m, status: isOutgoing ? 'TRANSFERRED' : 'ACTIVE' }
-            : m
-        )
-      );
+    if (!transferRec) return;
+
+    const updatedTransfer: ChuyenSinhHoat = {
+      ...transferRec,
+      status,
+      note: note || transferRec.note,
+    };
+    setTransfers((prev) => prev.map((t) => (t.id === id ? updatedTransfer : t)));
+    runCloudTask(saveTransferToCloud(updatedTransfer, members, branches));
+
+    if (status === 'APPROVED') {
+      const targetMember = members.find((m) => m.id === transferRec.memberId);
+      if (targetMember) {
+        const updatedMember: DoanVien = {
+          ...targetMember,
+          status: transferRec.transferType === 'OUTGOING' ? 'TRANSFERRED' : 'ACTIVE',
+        };
+        setMembers((prev) =>
+          prev.map((m) => (m.id === updatedMember.id ? updatedMember : m))
+        );
+        runCloudTask(saveMemberToCloud(updatedMember, branches));
+      }
     }
   };
 
@@ -380,71 +702,96 @@ export default function App() {
     notes?: string,
     reviewSlip?: DanhGiaXepLoai['reviewSlip']
   ) => {
-    const evalIndex = evaluations.findIndex((e) => e.memberId === memberId && e.year === year);
-
-    if (evalIndex > -1) {
-      setEvaluations((prev) => {
-        const copy = [...prev];
-        copy[evalIndex] = {
-          ...copy[evalIndex],
+    const existingEval = evaluations.find(
+      (e) => e.memberId === memberId && e.year === year
+    );
+    const record: DanhGiaXepLoai = existingEval
+      ? {
+          ...existingEval,
           rating,
-          notes: notes !== undefined ? notes : copy[evalIndex].notes,
-          reviewSlip: reviewSlip !== undefined ? reviewSlip : copy[evalIndex].reviewSlip,
+          notes: notes !== undefined ? notes : existingEval.notes,
+          reviewSlip: reviewSlip !== undefined ? reviewSlip : existingEval.reviewSlip,
+        }
+      : {
+          id: `e-${Date.now()}-${sanitizeId(memberId)}`,
+          memberId,
+          year,
+          rating,
+          notes,
+          reviewSlip,
         };
-        return copy;
-      });
-    } else {
-      const id = `e-${Date.now()}-${memberId}`;
-      const newRecord: DanhGiaXepLoai = {
-        id,
-        memberId,
-        year,
-        rating,
-        notes,
-        reviewSlip,
-      };
-      setEvaluations((prev) => [...prev, newRecord]);
-    }
+
+    setEvaluations((prev) =>
+      existingEval
+        ? prev.map((e) => (e.id === record.id ? record : e))
+        : [...prev, record]
+    );
+    runCloudTask(saveEvaluationToCloud(record, members, branches));
   };
 
-  const handleLoginSuccess = (user: SystemUser) => {
-    setCurrentUserId(user.id);
-    setIsAuthenticated(true);
-    setIsMobileMenuOpen(false);
-    setIsAccountMenuOpen(false);
-    setActiveTab('dashboard');
-  };
-
-  const handleLogout = () => {
-    setIsAuthenticated(false);
+  const handleLogout = async () => {
     setIsMobileMenuOpen(false);
     setIsAccountMenuOpen(false);
     setIsSignatureModalOpen(false);
     setIsStampModalOpen(false);
+    try {
+      await signOut(auth);
+    } catch (err) {
+      setSyncError(formatSyncErrorMessage(err));
+    }
   };
 
   const handleSaveSignature = (
     updates: Pick<SystemUser, 'signatureImage' | 'signatureTitle' | 'signatureName'>
   ) => {
-    setUsers((prev) =>
-      prev.map((u) => (u.id === currentUser.id ? { ...u, ...updates } : u))
-    );
+    const updatedUser: SystemUser = { ...currentUser, ...updates };
+    setUsers((prev) => prev.map((u) => (u.id === currentUser.id ? updatedUser : u)));
+
+    if (isCloudAdmin) {
+      runCloudTask(saveUserToCloud(updatedUser, currentUser.username));
+    } else {
+      const sigPatch: Record<string, unknown> = {
+        updatedAt: serverTimestamp(),
+      };
+      if (typeof updates.signatureTitle === 'string') {
+        sigPatch.signatureTitle = updates.signatureTitle.slice(0, 160);
+      }
+      if (typeof updates.signatureName === 'string') {
+        sigPatch.signatureName = updates.signatureName.slice(0, 160);
+      }
+      if (typeof updates.signatureImage === 'string' && updates.signatureImage.length <= 350000) {
+        sigPatch.signatureImage = updates.signatureImage;
+      }
+      runCloudTask(updateDoc(doc(db, 'users', sanitizeId(currentUser.id)), sigPatch));
+      runCloudTask(syncSigningAsset(updatedUser));
+    }
   };
 
   const handleSaveStamp = (
     updates: Pick<SystemUser, 'stampImage' | 'stampLabel'>
   ) => {
-    setUsers((prev) =>
-      prev.map((u) => (u.id === currentUser.id ? { ...u, ...updates } : u))
-    );
+    if (!isCloudAdmin) return;
+    const updatedUser: SystemUser = { ...currentUser, ...updates };
+    setUsers((prev) => prev.map((u) => (u.id === currentUser.id ? updatedUser : u)));
+    runCloudTask(saveUserToCloud(updatedUser, currentUser.username));
   };
 
   const handleSwitchUser = (targetUser: SystemUser) => {
-    if (targetUser.isActive === false) return;
+    if (!isCloudAdmin || targetUser.isActive === false) return;
     setCurrentUserId(targetUser.id);
     if (targetUser.role !== 'ADMIN' && !NON_ADMIN_ALLOWED_TABS.has(activeTab)) {
       setActiveTab('dashboard');
     }
+  };
+
+  const handleReturnToAdmin = () => {
+    const adminUser =
+      usersWithAssets.find((u) => u.id === 'u-1') ||
+      usersWithAssets.find((u) => u.role === 'ADMIN' && u.isActive !== false) ||
+      INITIAL_USERS[0];
+    setCurrentUserId(adminUser.id);
+    setIsAccountMenuOpen(false);
+    setActiveTab('dashboard');
   };
 
   const handleAddUser = (newUser: Omit<SystemUser, 'id'>) => {
@@ -455,13 +802,22 @@ export default function App() {
       isActive: newUser.isActive !== false,
     };
     setUsers((prev) => [...prev, entry]);
+    runCloudTask(saveUserToCloud(entry));
   };
 
   const handleUpdateUser = (updatedUser: SystemUser) => {
-    setUsers((prev) => prev.map((u) => (u.id === updatedUser.id ? updatedUser : u)));
+    const prevUser = users.find((u) => u.id === updatedUser.id);
+    const safeUser: SystemUser =
+      updatedUser.id === 'u-1'
+        ? { ...updatedUser, username: 'admin', role: 'ADMIN', isActive: true }
+        : updatedUser;
+
+    setUsers((prev) => prev.map((u) => (u.id === safeUser.id ? safeUser : u)));
+    runCloudTask(saveUserToCloud(safeUser, prevUser?.username));
+
     if (
-      updatedUser.id === currentUser.id &&
-      updatedUser.role !== 'ADMIN' &&
+      safeUser.id === currentUser.id &&
+      safeUser.role !== 'ADMIN' &&
       !NON_ADMIN_ALLOWED_TABS.has(activeTab)
     ) {
       setActiveTab('dashboard');
@@ -469,21 +825,30 @@ export default function App() {
   };
 
   const handleDeleteUser = (id: string) => {
+    if (id === 'u-1') {
+      setSyncError('Không thể xóa tài khoản Admin gốc của hệ thống.');
+      return;
+    }
+    const target = users.find((u) => u.id === id);
     setUsers((prev) => {
       const next = prev.filter((u) => u.id !== id);
       if (id === currentUserId) {
         const fallback =
+          next.find((u) => u.id === 'u-1') ||
           next.find((u) => u.role === 'ADMIN' && u.isActive !== false) ||
-          next.find((u) => u.isActive !== false);
-        if (fallback) setCurrentUserId(fallback.id);
+          INITIAL_USERS[0];
+        setCurrentUserId(fallback.id);
       }
       return next;
     });
+    if (target) {
+      runCloudTask(deleteUserFromCloud(target));
+    }
   };
 
   const isAdmin = currentUser.role === 'ADMIN';
 
-  // Scoped datasets enforced by role: Admin (full), Bí thư đoàn trường (school branches), Bí thư thôn (village branches)
+  // Scoped datasets enforced by role
   const visibleBranches = branches.filter((b) => canAccessBranch(currentUser, b));
   const visibleBranchIds = new Set(visibleBranches.map((b) => b.id));
   const visibleMembers = isAdmin
@@ -500,7 +865,7 @@ export default function App() {
     ? evaluations
     : evaluations.filter((e) => visibleMemberIds.has(e.memberId));
 
-  // Strict single-branch scope for non-Admin Dashboard & statistics (never aggregates other branches)
+  // Strict single-branch scope for non-Admin Dashboard & statistics
   const lockedOwnBranch = !isAdmin
     ? (currentUser.branchId
         ? visibleBranches.find((b) => b.id === currentUser.branchId)
@@ -543,12 +908,19 @@ export default function App() {
     ? allNavItems
     : allNavItems.filter((item) => NON_ADMIN_ALLOWED_TABS.has(item.id));
 
-  if (!isAuthenticated) {
+  if (isAuthLoading) {
+    return <LoginPage isLoadingAuth />;
+  }
+
+  if (!authUser) {
+    return <LoginPage authError={authError} />;
+  }
+
+  if (!cloudAuth?.authorized) {
     return (
       <LoginPage
-        users={users}
-        branches={branches}
-        onLoginSuccess={handleLoginSuccess}
+        unauthorizedEmail={authUser.email}
+        authError={authError}
       />
     );
   }
@@ -599,7 +971,6 @@ export default function App() {
             );
           })}
         </nav>
-
       </aside>
 
       {/* Main Content Workspace */}
@@ -625,7 +996,6 @@ export default function App() {
 
         {/* Global Floating Header (Bento Styled) */}
         <div className="mx-4 mt-4 md:mx-8 md:mt-6 bg-white p-4 rounded-2xl shadow-sm border border-slate-200 flex flex-col xl:flex-row xl:items-center justify-between gap-4 transition-all">
-          {/* Breadcrumb or Active category */}
           <div className="text-left flex items-center space-x-3.5 min-w-0">
             <img
               src={huyHieuDoanImg}
@@ -677,10 +1047,22 @@ export default function App() {
               >
                 <div className="px-4 py-2.5 border-b border-slate-100 bg-slate-50/70">
                   <p className="text-xs font-extrabold text-slate-800 truncate">{currentUser.fullName}</p>
-                  <p className="text-[11px] text-slate-500 truncate">@{currentUser.username}</p>
+                  <p className="text-[11px] text-slate-500 truncate font-mono">@{currentUser.username}</p>
                 </div>
 
                 <div className="p-1.5 space-y-1">
+                  {isCloudAdmin && !isAdmin && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={handleReturnToAdmin}
+                      className="w-full px-3 py-2.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold flex items-center gap-2.5 transition-colors cursor-pointer"
+                    >
+                      <RotateCcw className="w-4 h-4" />
+                      <span>Quay về tài khoản Admin</span>
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     role="menuitem"
@@ -739,6 +1121,24 @@ export default function App() {
           </div>
         </div>
 
+        {/* Inline Cloud Sync Error Banner */}
+        {syncError && (
+          <div className="mx-4 mt-3 md:mx-8 p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex items-center justify-between gap-3">
+            <span className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 flex-shrink-0 text-rose-600" />
+              <span>{syncError}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setSyncError(null)}
+              className="p-1 text-rose-500 hover:text-rose-800 cursor-pointer"
+              aria-label="Đóng thông báo lỗi"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
         {/* Actual Dynamic Tab Panel Component Workspace wrapper */}
         <div className="px-4 py-4 md:px-8 md:py-6 flex-grow overflow-x-hidden">
           {activeTab === 'dashboard' && (
@@ -760,7 +1160,7 @@ export default function App() {
               fees={visibleFees}
               evaluations={visibleEvaluations}
               transfers={visibleTransfers}
-              users={users}
+              users={usersWithAssets}
               currentUser={currentUser}
               canViewProfile={isAdmin}
               canAdmit={!isAdmin}
@@ -774,7 +1174,7 @@ export default function App() {
             <MemberManager
               members={visibleMembers}
               branches={visibleBranches}
-              users={users}
+              users={usersWithAssets}
               fees={visibleFees}
               evaluations={visibleEvaluations}
               currentUser={currentUser}
@@ -828,7 +1228,7 @@ export default function App() {
               evaluations={visibleEvaluations}
               fees={visibleFees}
               transfers={visibleTransfers}
-              users={users}
+              users={usersWithAssets}
               currentUser={currentUser}
               onUpsertEvaluation={handleUpsertEvaluation}
             />
@@ -836,7 +1236,7 @@ export default function App() {
 
           {activeTab === 'accounts' && isAdmin && (
             <AccountManager
-              users={users}
+              users={usersWithAssets}
               branches={branches}
               members={members}
               currentUser={currentUser}
@@ -850,15 +1250,16 @@ export default function App() {
           {activeTab === 'help' && (
             <HelpManual />
           )}
-        {/* Author / System Copyright Footer */}
-        <footer className="mt-auto px-4 py-6 md:px-8 bg-white border-t border-slate-200 text-center space-y-1">
-          <p className="text-xs font-bold text-slate-700">
-            Copyright © 2026. Nguyễn Văn Thiệp - Bí thư đoàn trường Tiểu học An Thịnh
-          </p>
-          <p className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider">
-            Hệ thống Quản lý Số hóa Đoàn viên xã Trung Kênh, Thành phố Bắc Ninh
-          </p>
-        </footer>
+
+          {/* Author / System Copyright Footer */}
+          <footer className="mt-auto px-4 py-6 md:px-8 bg-white border-t border-slate-200 text-center space-y-1">
+            <p className="text-xs font-bold text-slate-700">
+              Copyright © 2026. Nguyễn Văn Thiệp - Bí thư đoàn trường Tiểu học An Thịnh
+            </p>
+            <p className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider">
+              Hệ thống Quản lý Số hóa Đoàn viên xã Trung Kênh, Thành phố Bắc Ninh
+            </p>
+          </footer>
         </div>
       </main>
 
